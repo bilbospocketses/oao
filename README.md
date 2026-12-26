@@ -24,7 +24,7 @@ Open Audio Orchestrator runs locally on Windows or Linux and manages [Fish Speec
 - **Container log streaming** — live Docker log viewer with backfill, per-container subscription, newest-first ordering
 - **Generation history** — log of all TTS generations with playback, download, and delete; updates dynamically when jobs complete
 - **Authentication** — ASP.NET Identity with mandatory TOTP/MFA, cryptographic one-time sign-in tokens, rate-limited auth endpoints (login + TOTP completion, 10 req/min per IP), and account lockout (15-minute lockout after 5 failed attempts)
-- **Role-based access control** — Admin (full access) and User (TTS, voice browsing, own history)
+- **Role-based access control** — Admin (full access) and User (read-only dashboard, container logs, TTS, voice browsing, own history)
 - **Authenticated file serving** — audio output and reference files served through authorized endpoints with canonical path traversal protection
 - **Database encryption** — optional SQLCipher at-rest encryption configured during setup; encryption key protected by ASP.NET Data Protection API; database file permissions automatically restricted to the app user
 - **Light/dark theme** — per-user theme preference stored in the database; neutral grey dark theme and clean white light theme; instant toggle in the navbar
@@ -71,18 +71,17 @@ Most settings are configured automatically by the setup wizard. The app auto-det
 |-----|-------------|
 | `ConnectionStrings:Default` | SQLite database path |
 | `oao:DockerEndpoint` | Docker API endpoint |
-| `oao:DataRoot` | Root directory for data files |
+| `oao:DataRoot` | Root directory for data files (default: `/var/lib/oao` on Linux, `C:\ProgramData\oao` on Windows) |
+| `oao:DpKeysPath` | Folder of the Data Protection keys (default: `.dp-keys` beside the app); without these keys `oao:DatabaseKey` cannot be read |
 | `oao:PortRange:Start` | Start of container port range (default: `9001`) |
 | `oao:PortRange:End` | End of container port range (default: `9099`) |
 | `oao:DefaultImageTag` | Default Fish Speech Docker image |
 | `oao:DockerNetworkName` | Docker bridge network name (default: `oao-network`) |
 | `oao:HealthCheckIntervalSeconds` | Health check frequency in seconds (default: `30`) |
-| `oao:Domain` | FQDN for Let's Encrypt (blank = localhost) |
+| `oao:Domain` | FQDN for Let's Encrypt (blank = localhost); setting it accepts Let's Encrypt's terms of service |
 | `oao:DatabaseKey` | SQLCipher encryption key (Data Protection encrypted) |
 | `oao:AdminUser` | Seed admin username (env var override) |
 | `oao:AdminPassword` | Seed admin password (env var override) |
-| `Acme:AcceptTermsOfService` | Accept Let's Encrypt terms (default: `true`) |
-| `Acme:DomainNames` | Domain names for certificate |
 | `Acme:EmailAddress` | Email for certificate renewal notices |
 
 For automated deployments, set `oao__AdminUser` and `oao__AdminPassword` as environment variables to seed the admin account on first run (TOTP setup required on first login).
@@ -99,7 +98,7 @@ For automated deployments, set `oao__AdminUser` and `oao__AdminPassword` as envi
 - **ASP.NET Identity** — authentication with mandatory TOTP/MFA; cookie operations via API endpoints for Blazor Server compatibility; rate-limited login; cryptographic TOTP verification tokens
 - **Custom ACME client** — automatic Let's Encrypt HTTPS on ports 80/443 using built-in .NET APIs (optional, enabled when Domain is configured)
 
-Design specifications are in [`docs/superpowers/specs/`](docs/superpowers/specs/).
+The design specifications in [`docs/superpowers/specs/`](docs/superpowers/specs/) are history: each describes the app as it was planned on its date.
 
 ## Development
 

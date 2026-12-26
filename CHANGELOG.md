@@ -2,11 +2,47 @@
 
 All notable changes and post-plan decisions for Open Audio Orchestrator (formerly Fish Audio Orchestrator).
 
-Design specs and implementation plans in `superpowers/specs/` and `superpowers/plans/` reflect decisions made at the time they were written. This changelog captures adjustments made after those documents were finalized.
+Design specs and implementation plans in `docs/superpowers/specs/` and `docs/superpowers/plans/` reflect decisions made at the time they were written. This changelog captures adjustments made after those documents were finalized.
 
 ---
 
 ## [Unreleased]
+
+### Changed (2026-12-26)
+- **The dashboard's actions are for admins.** Start, Stop and Remove, and the
+  link to the Deploy page, are shown to admins only, and the service behind
+  them refuses anyone else. Users keep the read-only dashboard and the logs.
+- **The setup wizard shows the `Checkpoints`, `References` and `Output` folder
+  names but no longer lets you change them.** The app always looked for these
+  names, so a folder with another name was created and never used. The root
+  directory and the database filename can still be chosen.
+- On Linux, the messages about a missing or silent Docker name Docker Engine
+  and its service instead of Docker Desktop.
+
+### Fixed (2026-12-26)
+- **An empty `oao:DataRoot`, as shipped, now means the platform's default
+  folder everywhere.** Container mounts and the voice library used folders
+  relative to the working directory, or failed, and the Let's Encrypt service
+  did not start.
+- **`docs/LINUX-SETUP.md`: the systemd unit uses `Type=simple`.** The app never
+  sends the signal that `Type=notify` waits for, so systemd stopped it as a
+  failed start.
+- **Both setup guides name the real place of the Data Protection keys,
+  `.dp-keys` beside the app, and what a backup has to hold.** The Linux guide
+  said they were in `/var/lib/oao`; a backup of that folder alone cannot open an
+  encrypted database without the key saved in the wizard. `oao:DpKeysPath` is
+  now in the README.
+- With no `oao:DefaultImageTag` set, the Deploy page offers the
+  `server-cuda-v2.0.0-beta` image, as the setup wizard does, instead of the
+  `server-cuda` tag that fails at startup.
+- `CONTRIBUTING.md` and `SECURITY.md` list the checks that `master` requires
+  today: `build-and-test`, `CodeQL` and `Scorecard analysis`.
+
+### Removed (2026-12-26)
+- `Acme:AcceptTermsOfService` and `Acme:DomainNames`, which nothing read. The
+  certificate is for `oao:Domain`, and setting that accepts Let's Encrypt's
+  terms, as before. A settings file that still has the two keys works.
+- The unused `Microsoft.AspNetCore.SignalR.Client` package.
 
 ### Fixed (2026-11-04 — timed tests)
 - **Tests no longer fail because the box is slow.** The 11
@@ -154,8 +190,9 @@ signing layers that the audit didn't cover.
   `cs/web/cookie-secure-not-set` in
   `CustomWebApplicationFactory.cs` — dismissed via `gh api PATCH`
   with `dismissed_reason: "used in tests"`; test-only WAF override
-  for the HTTP TestServer host. Production binds HTTPS only and uses
-  `CookieSecurePolicy.Always`.
+  for the HTTP TestServer host. With `oao:Domain` set, the app uses
+  `CookieSecurePolicy.Always`; without it, it serves plain HTTP and uses
+  `SameAsRequest`.
 - **`LICENSE` SPDX auto-detection restored** — removed the 17-line
   custom preamble + `---` separator that prevented GitHub's
   licensee detector from matching the canonical GPL-3.0 text. File

@@ -6,7 +6,7 @@
 #
 # Two ecosystems wired:
 #   - nuget: covers the .NET 10 dep graph (ASP.NET Core, EF Core,
-#     Microsoft.Identity, SignalR, YARP, Docker.DotNet, BouncyCastle,
+#     Microsoft.Identity, SignalR, YARP, Docker.DotNet,
 #     xUnit, bunit, Moq, etc.) across oao.Web.csproj and oao.Tests.csproj.
 #     Dependabot auto-discovers all csproj files under the root.
 #   - github-actions: maintains the SHA-pinned action refs in

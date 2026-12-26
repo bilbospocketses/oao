@@ -56,7 +56,7 @@ Navigate to `http://localhost:5206` and complete the setup wizard. The wizard de
 
 The 7-step setup wizard guides you through:
 
-1. **Data Storage** — choose directories for checkpoints, references, output files, and the database
+1. **Data Storage** — choose the root directory and the database filename; the `Checkpoints`, `References` and `Output` folders are created under the root
 2. **Model Download** — download the Fish Audio s2-pro model (~11 GB) from HuggingFace, or skip to download later
 3. **Docker Image** — download the Fish Speech Docker image (~5 GB)
 4. **Server Configuration** — database encryption key, container port range, optional domain + automatic HTTPS via Let's Encrypt
@@ -100,6 +100,8 @@ servy-cli restart   --name oao
 servy-cli stop      --name oao
 servy-cli uninstall --name oao
 ```
+
+To back up, stop the service and copy `C:\ProgramData\oao`, `C:\oao\app\appsettings.json` and `C:\oao\app\.dp-keys` (keep this copy private). If the database is encrypted, its key is in `appsettings.json` and can only be read with the keys in `.dp-keys`. Before you publish a new version, copy `appsettings.json` aside, and put it back afterwards: `dotnet publish` replaces it when the one in your checkout is newer. It leaves `.dp-keys` alone; do not empty the folder first.
 
 > **Future automation.** This manual `dotnet publish` + `servy-cli install`
 > flow is the interim production-deploy path. The forthcoming Velopack

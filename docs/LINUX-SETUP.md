@@ -115,7 +115,7 @@ Navigate to `http://localhost:5206` and complete the setup wizard. The wizard de
 
 The 7-step setup wizard guides you through:
 
-1. **Data Storage** — choose directories for checkpoints, references, output files, and the database
+1. **Data Storage** — choose the root directory and the database filename; the `Checkpoints`, `References` and `Output` folders are created under the root
 2. **Model Download** — download the Fish Audio s2-pro model (~11 GB) from HuggingFace, or skip to download later
 3. **Docker Image** — download the Fish Speech Docker image (~5 GB)
 4. **Server Configuration** — database encryption key, container port range, optional domain + automatic HTTPS via Let's Encrypt
@@ -139,7 +139,7 @@ sudo useradd -r -s /usr/sbin/nologin oao
 
 ### 2. Publish the app
 
-App binaries live in `/opt/oao/app` (Linux convention for self-contained software). Stateful data — SQLite database, ACME certs, Data-Protection keys, downloaded model files — lives in `/var/lib/oao` (the default `DataRoot`).
+App binaries live in `/opt/oao/app` (Linux convention for self-contained software). The SQLite database, ACME certs, downloaded model files, voices and generated audio live in `/var/lib/oao` (the default `DataRoot`). Two things the app writes stay beside the binaries: `/opt/oao/app/appsettings.json`, which holds the settings from the setup wizard, and `/opt/oao/app/.dp-keys`, which holds the Data Protection keys.
 
 ```bash
 sudo mkdir -p /opt/oao/app /var/lib/oao
@@ -164,7 +164,7 @@ After=network.target docker.service
 Requires=docker.service
 
 [Service]
-Type=notify
+Type=simple
 User=oao
 WorkingDirectory=/opt/oao/app
 ExecStart=/usr/bin/dotnet oao.Web.dll
@@ -186,6 +186,18 @@ sudo journalctl -u oao -f   # watch logs
 ```
 
 Navigate to `http://your-server:5206` and complete the setup wizard.
+
+### 6. Back up and update
+
+Stop the service, then back up all three:
+
+- `/var/lib/oao`
+- `/opt/oao/app/appsettings.json`
+- `/opt/oao/app/.dp-keys` (keep this copy private)
+
+If the database is encrypted, its key is in `appsettings.json` and can only be read with the keys in `.dp-keys`, so a backup of `/var/lib/oao` alone cannot be opened without the key you saved in the wizard.
+
+Before you publish a new version, copy `appsettings.json` aside, and put it back afterwards: `dotnet publish` replaces it when the one in your checkout is newer. It leaves `.dp-keys` alone; do not empty the folder first.
 
 ## Alpine Notes
 
