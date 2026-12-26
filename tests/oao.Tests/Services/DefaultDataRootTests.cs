@@ -11,7 +11,7 @@ namespace oao.Tests.Services;
 
 /// <summary>
 /// appsettings.json ships with an empty <c>oao:DataRoot</c>, so every service has to fall back to the
-/// platform's default folder. Nothing here writes to that folder.
+/// platform's default folder. Nothing here reads or writes a file in that folder.
 /// </summary>
 public class DefaultDataRootTests
 {
@@ -67,16 +67,35 @@ public class DefaultDataRootTests
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    public async Task AcmeCertificate_StartsWithTheDefaultFolder(string? dataRoot)
+    public void AcmeCertificate_LiesInTheDefaultFolder(string? dataRoot)
     {
+        // Not started: starting opens the certificate, and an installed oao keeps its real one here.
         using var service = new AcmeCertificateService(
             CreateConfig(dataRoot), NullLogger<AcmeCertificateService>.Instance);
 
-        // Canceled before it starts, so the request loop ends before its first pass: no network.
-        await service.StartAsync(new CancellationToken(canceled: true));
+        Assert.Equal(Path.Combine(PlatformDefaults.DataRoot, "acme-cert.pfx"), service.CertificatePath);
+    }
 
-        Assert.NotNull(service.GetCertificate());
-        await service.StopAsync(CancellationToken.None);
+    [Fact]
+    public async Task AcmeCertificate_StartsWithACertificateOfItsOwn()
+    {
+        var folder = Directory.CreateTempSubdirectory("oao-acme-").FullName;
+        try
+        {
+            using var service = new AcmeCertificateService(
+                CreateConfig(folder), NullLogger<AcmeCertificateService>.Instance);
+            Assert.Equal(Path.Combine(folder, "acme-cert.pfx"), service.CertificatePath);
+
+            // Canceled before it starts, so the request loop ends before its first pass: no network.
+            await service.StartAsync(new CancellationToken(canceled: true));
+
+            Assert.Equal("CN=localhost", service.GetCertificate()?.Subject);
+            await service.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     private static AppDbContext CreateContext() => new(new DbContextOptionsBuilder<AppDbContext>()

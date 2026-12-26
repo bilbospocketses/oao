@@ -38,6 +38,9 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
         _logger = logger;
     }
 
+    /// <summary>The file the certificate is loaded from and saved to.</summary>
+    internal string CertificatePath => Path.Combine(_dataRoot, "acme-cert.pfx");
+
     /// <summary>Returns the current certificate for Kestrel's ServerCertificateSelector.</summary>
     public X509Certificate2? GetCertificate() => _certificate;
 
@@ -50,7 +53,7 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
         _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         // Try to load existing certificate
-        var certPath = GetCertPath(_dataRoot);
+        var certPath = CertificatePath;
         if (File.Exists(certPath))
         {
             try
@@ -324,7 +327,7 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
 
         // 10. Build PFX and persist
         var leafCert = X509Certificate2.CreateFromPem(certPem).CopyWithPrivateKey(certKey);
-        var certPath = GetCertPath(_dataRoot);
+        var certPath = CertificatePath;
         var pfxBytes = leafCert.Export(X509ContentType.Pfx);
         await File.WriteAllBytesAsync(certPath, pfxBytes, ct);
 
@@ -457,7 +460,6 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
         return X509CertificateLoader.LoadPkcs12(cert.Export(X509ContentType.Pfx), null);
     }
 
-    private static string GetCertPath(string dataRoot) => Path.Combine(dataRoot, "acme-cert.pfx");
     private static string GetAccountPath(string dataRoot) => Path.Combine(dataRoot, "acme-account.json");
 
     // -----------------------------------------------------------------------
