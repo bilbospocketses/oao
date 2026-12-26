@@ -142,8 +142,9 @@ sudo useradd -r -s /usr/sbin/nologin oao
 App binaries live in `/opt/oao/app` (Linux convention for self-contained software). The SQLite database, ACME certs, downloaded model files, voices and generated audio live in `/var/lib/oao` (the default `DataRoot`). Two things the app writes stay beside the binaries: `/opt/oao/app/appsettings.json`, which holds the settings from the setup wizard, and `/opt/oao/app/.dp-keys`, which holds the Data Protection keys.
 
 ```bash
+dotnet publish src/oao.Web -c Release -o publish
 sudo mkdir -p /opt/oao/app /var/lib/oao
-dotnet publish src/oao.Web -c Release -o /opt/oao/app
+sudo cp -r publish/. /opt/oao/app/
 sudo chown -R oao:oao /opt/oao /var/lib/oao
 ```
 
@@ -197,7 +198,19 @@ Stop the service, then back up all three:
 
 If the database is encrypted, its key is in `appsettings.json` and can only be read with the keys in `.dp-keys`, so a backup of `/var/lib/oao` alone cannot be opened without the key you saved in the wizard.
 
-Before you publish a new version, copy `appsettings.json` aside, and put it back afterwards: `dotnet publish` replaces it when the one in your checkout is newer. It leaves `.dp-keys` alone; do not empty the folder first.
+To update, run this in your checkout:
+
+```bash
+git pull &&
+dotnet publish src/oao.Web -c Release -o publish &&
+  rm publish/appsettings.json &&   # so that the copy below keeps your settings
+  sudo systemctl stop oao &&
+  sudo cp -r publish/. /opt/oao/app/ &&
+  sudo chown -R oao:oao /opt/oao &&
+  sudo systemctl start oao
+```
+
+Copy over the old files as shown and do not empty `/opt/oao/app` first: that would delete your settings and `.dp-keys`.
 
 ## Alpine Notes
 

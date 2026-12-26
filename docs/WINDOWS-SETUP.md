@@ -101,7 +101,20 @@ servy-cli stop      --name oao
 servy-cli uninstall --name oao
 ```
 
-To back up, stop the service and copy `C:\ProgramData\oao`, `C:\oao\app\appsettings.json` and `C:\oao\app\.dp-keys` (keep this copy private). If the database is encrypted, its key is in `appsettings.json` and can only be read with the keys in `.dp-keys`. Before you publish a new version, copy `appsettings.json` aside, and put it back afterwards: `dotnet publish` replaces it when the one in your checkout is newer. It leaves `.dp-keys` alone; do not empty the folder first.
+To back up, stop the service and copy `C:\ProgramData\oao`, `C:\oao\app\appsettings.json` and `C:\oao\app\.dp-keys` (keep this copy private). If the database is encrypted, its key is in `appsettings.json` and can only be read with the keys in `.dp-keys`.
+
+To update, run this elevated in your checkout, one line after the other, and stop if one fails:
+
+```powershell
+git pull
+dotnet publish src/oao.Web -c Release -o publish
+Remove-Item publish\appsettings.json   # so that the copy below keeps your settings
+servy-cli stop --name oao
+Copy-Item publish\* C:\oao\app -Recurse -Force
+servy-cli start --name oao
+```
+
+Copy over the old files as shown and do not empty `C:\oao\app` first: that would delete your settings and `.dp-keys`.
 
 > **Future automation.** This manual `dotnet publish` + `servy-cli install`
 > flow is the interim production-deploy path. The forthcoming Velopack
