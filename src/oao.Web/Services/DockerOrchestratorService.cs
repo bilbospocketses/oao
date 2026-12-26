@@ -4,6 +4,7 @@ using oao.Web.Data;
 using oao.Web.Data.Entities;
 using oao.Web.Hubs;
 using oao.Web.Proxy;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
@@ -18,6 +19,7 @@ public class DockerOrchestratorService : IDockerOrchestratorService
     private readonly IDockerNetworkService _networkService;
     private readonly IHubContext<OrchestratorHub> _hub;
     private readonly OrchestratorEventBus _eventBus;
+    private readonly AuthenticationStateProvider _authState;
     private readonly ILogger<DockerOrchestratorService> _logger;
 
     public DockerOrchestratorService(
@@ -28,6 +30,7 @@ public class DockerOrchestratorService : IDockerOrchestratorService
         IDockerNetworkService networkService,
         IHubContext<OrchestratorHub> hub,
         OrchestratorEventBus eventBus,
+        AuthenticationStateProvider authState,
         ILogger<DockerOrchestratorService> logger)
     {
         _docker = docker;
@@ -37,6 +40,7 @@ public class DockerOrchestratorService : IDockerOrchestratorService
         _networkService = networkService;
         _hub = hub;
         _eventBus = eventBus;
+        _authState = authState;
         _logger = logger;
     }
 
@@ -51,6 +55,8 @@ public class DockerOrchestratorService : IDockerOrchestratorService
 
     public async Task CreateAndStartModelAsync(ModelProfile profile)
     {
+        await ThrowIfNotAdminAsync();
+
         // Load fresh from our tracked context to avoid detached entity issues
         var tracked = await _context.ModelProfiles.FindAsync(profile.Id);
         if (tracked is null) return;
@@ -119,6 +125,8 @@ public class DockerOrchestratorService : IDockerOrchestratorService
 
     public async Task StopModelAsync(ModelProfile profile)
     {
+        await ThrowIfNotAdminAsync();
+
         // Load fresh from our tracked context to avoid detached entity issues
         var tracked = await _context.ModelProfiles.FindAsync(profile.Id);
         if (tracked is null || tracked.ContainerId is null) return;
@@ -147,6 +155,8 @@ public class DockerOrchestratorService : IDockerOrchestratorService
 
     public async Task RemoveModelAsync(ModelProfile profile)
     {
+        await ThrowIfNotAdminAsync();
+
         // Load fresh from our tracked context to avoid detached entity issues
         var tracked = await _context.ModelProfiles.FindAsync(profile.Id);
         if (tracked is null) return;
@@ -180,6 +190,8 @@ public class DockerOrchestratorService : IDockerOrchestratorService
 
     public async Task SwapModelAsync(ModelProfile newModel)
     {
+        await ThrowIfNotAdminAsync();
+
         await ThrowIfJobProcessingAsync();
 
         var running = await _context.ModelProfiles
@@ -191,6 +203,14 @@ public class DockerOrchestratorService : IDockerOrchestratorService
         }
 
         await CreateAndStartModelAsync(newModel);
+    }
+
+    // The dashboard is open to every signed-in user, so the check is here and not only on the page.
+    private async Task ThrowIfNotAdminAsync()
+    {
+        var state = await _authState.GetAuthenticationStateAsync();
+        if (!state.User.IsInRole("Admin"))
+            throw new UnauthorizedAccessException("Only an admin can start, stop, swap or remove a model.");
     }
 
     private async Task ThrowIfJobProcessingAsync()

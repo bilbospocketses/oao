@@ -97,7 +97,7 @@ public class DockerOrchestratorServiceTests
         context.ModelProfiles.Add(profile);
         await context.SaveChangesAsync();
 
-        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), NullLogger<DockerOrchestratorService>.Instance);
+        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
         await service.CreateAndStartModelAsync(profile);
 
         Assert.Equal("abc123def456", profile.ContainerId);
@@ -123,7 +123,7 @@ public class DockerOrchestratorServiceTests
         context.ModelProfiles.Add(profile);
         await context.SaveChangesAsync();
 
-        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), NullLogger<DockerOrchestratorService>.Instance);
+        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
         await service.StopModelAsync(profile);
 
         Assert.Equal(ModelStatus.Stopped, profile.Status);
@@ -151,7 +151,7 @@ public class DockerOrchestratorServiceTests
         await context.SaveChangesAsync();
         var profileId = profile.Id;
 
-        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), NullLogger<DockerOrchestratorService>.Instance);
+        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
         await service.RemoveModelAsync(profile);
 
         // Entity should be deleted from the database
@@ -193,7 +193,7 @@ public class DockerOrchestratorServiceTests
         context.ModelProfiles.AddRange(running, newModel);
         await context.SaveChangesAsync();
 
-        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), NullLogger<DockerOrchestratorService>.Instance);
+        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
         await service.SwapModelAsync(newModel);
 
         Assert.Equal(ModelStatus.Stopped, running.Status);
@@ -210,7 +210,7 @@ public class DockerOrchestratorServiceTests
         var mockProxy = new Mock<ProxyConfigProvider>();
         var mockNetwork = new Mock<IDockerNetworkService>();
 
-        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), NullLogger<DockerOrchestratorService>.Instance);
+        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
         var status = await service.GetContainerStatusAsync("abc123def456");
 
         Assert.Equal("running", status);
@@ -242,7 +242,7 @@ public class DockerOrchestratorServiceTests
         await context.SaveChangesAsync();
 
         var service = new DockerOrchestratorService(
-            mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), NullLogger<DockerOrchestratorService>.Instance);
+            mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
 
         await service.CreateAndStartModelAsync(profile);
 
@@ -272,7 +272,7 @@ public class DockerOrchestratorServiceTests
         await context.SaveChangesAsync();
 
         var service = new DockerOrchestratorService(
-            mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), NullLogger<DockerOrchestratorService>.Instance);
+            mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
 
         await service.StopModelAsync(profile);
 
@@ -301,7 +301,7 @@ public class DockerOrchestratorServiceTests
         await context.SaveChangesAsync();
 
         var service = new DockerOrchestratorService(
-            mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), NullLogger<DockerOrchestratorService>.Instance);
+            mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
 
         await service.StopModelAsync(profile);
 
@@ -335,7 +335,7 @@ public class DockerOrchestratorServiceTests
         var profileId = profile.Id;
 
         var service = new DockerOrchestratorService(
-            mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), NullLogger<DockerOrchestratorService>.Instance);
+            mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
 
         await service.RemoveModelAsync(profile);
 
@@ -371,7 +371,7 @@ public class DockerOrchestratorServiceTests
         await context.SaveChangesAsync();
 
         var service = new DockerOrchestratorService(
-            mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), NullLogger<DockerOrchestratorService>.Instance);
+            mockDocker.Object, mockConfig.Object, context, mockProxy.Object, mockNetwork.Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
 
         await service.CreateAndStartModelAsync(profile);
 
