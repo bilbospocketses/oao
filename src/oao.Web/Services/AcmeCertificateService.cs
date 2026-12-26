@@ -16,6 +16,7 @@ namespace oao.Web.Services;
 public sealed class AcmeCertificateService : IHostedService, IDisposable
 {
     private readonly IConfiguration _config;
+    private readonly string _dataRoot;
     private readonly ILogger<AcmeCertificateService> _logger;
     private readonly ConcurrentDictionary<string, string> _challengeResponses = new();
     private X509Certificate2? _certificate;
@@ -32,6 +33,8 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
     public AcmeCertificateService(IConfiguration config, ILogger<AcmeCertificateService> logger)
     {
         _config = config;
+        _dataRoot = PlatformDefaults.ConfigValueOrDefault(
+            config["oao:DataRoot"], PlatformDefaults.DataRoot);
         _logger = logger;
     }
 
@@ -46,15 +49,8 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
     {
         _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        var dataRoot = _config["oao:DataRoot"];
-        if (string.IsNullOrWhiteSpace(dataRoot))
-        {
-            _logger.LogWarning("DataRoot not configured, ACME certificate service will not start");
-            return Task.CompletedTask;
-        }
-
         // Try to load existing certificate
-        var certPath = GetCertPath(dataRoot);
+        var certPath = GetCertPath(_dataRoot);
         if (File.Exists(certPath))
         {
             try
@@ -149,7 +145,6 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
     {
         var domain = _config["oao:Domain"]!;
         var email = _config["Acme:EmailAddress"] ?? "";
-        var dataRoot = _config["oao:DataRoot"]!;
 
         _logger.LogInformation("Starting ACME certificate request for {Domain}", domain);
 
@@ -163,7 +158,7 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
         var nonce = await GetNonceAsync(http, directory.NewNonce, ct);
 
         // 3. Load or create account
-        var accountPath = GetAccountPath(dataRoot);
+        var accountPath = GetAccountPath(_dataRoot);
         ECDsa accountKey;
         string? accountKid = null;
 
@@ -329,7 +324,7 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
 
         // 10. Build PFX and persist
         var leafCert = X509Certificate2.CreateFromPem(certPem).CopyWithPrivateKey(certKey);
-        var certPath = GetCertPath(dataRoot);
+        var certPath = GetCertPath(_dataRoot);
         var pfxBytes = leafCert.Export(X509ContentType.Pfx);
         await File.WriteAllBytesAsync(certPath, pfxBytes, ct);
 

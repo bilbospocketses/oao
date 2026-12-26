@@ -28,7 +28,7 @@
             {
                 @* --- Step 1: Data Directories --- *@
                 <h5>Data Storage</h5>
-                <p class="text-muted">Choose a root directory for all application data. Subdirectory names and the database filename can be customized below.</p>
+                <p class="text-muted">Choose a root directory for all application data. The database filename can be changed below; the three folders under the root have fixed names.</p>
 
                 <div class="mb-3">
                     <label class="form-label">Root Directory</label>
@@ -47,7 +47,7 @@
                     <label class="form-label">Checkpoints Folder</label>
                     <div class="input-group">
                         <span class="input-group-text" style="background-color: var(--bg-surface-alt); color: var(--text-secondary); border-color: var(--border-color);">@(_rootDir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar)</span>
-                        <input class="form-control border-secondary" @bind="_checkpointsFolderName" />
+                        <input class="form-control border-secondary" value="@CheckpointsFolderName" readonly />
                     </div>
                     <small class="text-muted">Model checkpoint files (e.g. s2-pro)</small>
                 </div>
@@ -55,7 +55,7 @@
                     <label class="form-label">References Folder</label>
                     <div class="input-group">
                         <span class="input-group-text" style="background-color: var(--bg-surface-alt); color: var(--text-secondary); border-color: var(--border-color);">@(_rootDir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar)</span>
-                        <input class="form-control border-secondary" @bind="_referencesFolderName" />
+                        <input class="form-control border-secondary" value="@ReferencesFolderName" readonly />
                     </div>
                     <small class="text-muted">Voice reference audio samples for cloning</small>
                 </div>
@@ -63,7 +63,7 @@
                     <label class="form-label">Output Folder</label>
                     <div class="input-group">
                         <span class="input-group-text" style="background-color: var(--bg-surface-alt); color: var(--text-secondary); border-color: var(--border-color);">@(_rootDir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar)</span>
-                        <input class="form-control border-secondary" @bind="_outputFolderName" />
+                        <input class="form-control border-secondary" value="@OutputFolderName" readonly />
                     </div>
                     <small class="text-muted">Generated speech audio files</small>
                 </div>
@@ -389,15 +389,17 @@
     // Step 1
     private string _rootDir = PlatformDefaults.DataRoot;
     private string _dbFileName = PlatformDefaults.DbFileName;
-    private string _checkpointsFolderName = "Checkpoints";
-    private string _referencesFolderName = "References";
-    private string _outputFolderName = "Output";
+
+    // The services look for these names under the root, so they are shown but cannot be changed.
+    private const string CheckpointsFolderName = "Checkpoints";
+    private const string ReferencesFolderName = "References";
+    private const string OutputFolderName = "Output";
 
     // Computed full paths from root + folder names
     private string _databasePath => Path.Combine(_rootDir.Trim(), _dbFileName.Trim());
-    private string _checkpointsDir => Path.Combine(_rootDir.Trim(), _checkpointsFolderName.Trim());
-    private string _referencesDir => Path.Combine(_rootDir.Trim(), _referencesFolderName.Trim());
-    private string _outputDir => Path.Combine(_rootDir.Trim(), _outputFolderName.Trim());
+    private string _checkpointsDir => Path.Combine(_rootDir.Trim(), CheckpointsFolderName);
+    private string _referencesDir => Path.Combine(_rootDir.Trim(), ReferencesFolderName);
+    private string _outputDir => Path.Combine(_rootDir.Trim(), OutputFolderName);
 
     // Step 2
     private bool _modelAlreadyPresent;
@@ -410,7 +412,7 @@
     private bool _dockerImagePresent;
     private List<string> _pullOutput = new();
     private Timer? _pullTimer;
-    private string _imageTag = "fishaudio/fish-speech:server-cuda-v2.0.0-beta";
+    private string _imageTag = PlatformDefaults.DefaultImageTag;
 
     // Step 4
     private int _portStart = 9001;
@@ -467,28 +469,9 @@
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(_checkpointsFolderName) ||
-            string.IsNullOrWhiteSpace(_referencesFolderName) ||
-            string.IsNullOrWhiteSpace(_outputFolderName))
-        {
-            _error = "All folder names are required.";
-            return;
-        }
-
         // Trim whitespace
         _rootDir = _rootDir.Trim();
         _dbFileName = _dbFileName.Trim();
-        _checkpointsFolderName = _checkpointsFolderName.Trim();
-        _referencesFolderName = _referencesFolderName.Trim();
-        _outputFolderName = _outputFolderName.Trim();
-
-        // Validate folder names are unique
-        var folderNames = new[] { _checkpointsFolderName, _referencesFolderName, _outputFolderName };
-        if (folderNames.Select(f => f.ToLowerInvariant()).Distinct().Count() != 3)
-        {
-            _error = "Each folder name must be unique.";
-            return;
-        }
 
         // Ensure root directory exists
         try

@@ -21,7 +21,8 @@ public class ContainerConfigService : IContainerConfigService
 
     public CreateContainerParameters BuildCreateParams(ModelProfile profile)
     {
-        var dataRoot = _config["oao:DataRoot"]!;
+        var dataRoot = PlatformDefaults.ConfigValueOrDefault(
+            _config["oao:DataRoot"], PlatformDefaults.DataRoot);
 
         var checkpointsRoot = Path.Combine(dataRoot, "Checkpoints");
         var subFolder = Path.GetRelativePath(checkpointsRoot, profile.CheckpointPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));

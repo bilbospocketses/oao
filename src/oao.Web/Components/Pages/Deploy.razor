@@ -117,7 +117,8 @@
     {
         var dataRoot = PlatformDefaults.ConfigValueOrDefault(
             Config["oao:DataRoot"], PlatformDefaults.DataRoot);
-        var defaultImage = Config["oao:DefaultImageTag"] ?? "fishaudio/fish-speech:server-cuda";
+        var defaultImage = PlatformDefaults.ConfigValueOrDefault(
+            Config["oao:DefaultImageTag"], PlatformDefaults.DefaultImageTag);
 
         _form.CheckpointPath = Path.Combine(dataRoot, "Checkpoints", "s2-pro");
         _form.ImageTag = defaultImage;

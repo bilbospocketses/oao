@@ -13,7 +13,8 @@ public class VoiceLibraryService : IVoiceLibraryService
 
     public VoiceLibraryService(IConfiguration config, AppDbContext context, IHttpClientFactory httpClientFactory)
     {
-        var dataRoot = config["oao:DataRoot"]!;
+        var dataRoot = PlatformDefaults.ConfigValueOrDefault(
+            config["oao:DataRoot"], PlatformDefaults.DataRoot);
         _referencesPath = Path.GetFullPath(Path.Combine(dataRoot, "References"));
         _context = context;
         _httpClientFactory = httpClientFactory;
