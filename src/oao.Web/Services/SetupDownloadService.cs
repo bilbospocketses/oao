@@ -90,12 +90,12 @@ public partial class SetupDownloadService
         {
             var (exitCode, _) = await RunCommandAsync("docker", "version", "--format", "{{.Server.Version}}");
             if (exitCode != 0)
-                return (false, "Docker is not responding. Ensure Docker Desktop is installed and running.");
+                return (false, PlatformDefaults.DockerNotRespondingHint);
             return (true, null);
         }
         catch
         {
-            return (false, "Docker is not installed or not in PATH. Install Docker Desktop from docker.com and ensure it is running.");
+            return (false, PlatformDefaults.DockerInstallHint);
         }
     }
 

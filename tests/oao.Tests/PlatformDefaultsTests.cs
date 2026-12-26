@@ -55,6 +55,13 @@ public class PlatformDefaultsTests
     }
 
     [Fact]
+    public void DockerHints_NameDockerDesktopOnWindowsOnly()
+    {
+        Assert.Equal(OperatingSystem.IsWindows(), PlatformDefaults.DockerInstallHint.Contains("Docker Desktop"));
+        Assert.Equal(OperatingSystem.IsWindows(), PlatformDefaults.DockerNotRespondingHint.Contains("Docker Desktop"));
+    }
+
+    [Fact]
     public void ConfigValueOrDefault_ReturnsDefaultForNullOrEmpty()
     {
         Assert.Equal("fallback", PlatformDefaults.ConfigValueOrDefault(null, "fallback"));

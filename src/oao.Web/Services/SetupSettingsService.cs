@@ -63,17 +63,7 @@ public class SetupSettingsService
         }
 
         // Acme
-        var acme = root["Acme"]!;
-        if (!string.IsNullOrWhiteSpace(domain))
-        {
-            acme["DomainNames"] = new JsonArray(domain);
-            acme["EmailAddress"] = email ?? "";
-        }
-        else
-        {
-            acme["DomainNames"] = new JsonArray();
-            acme["EmailAddress"] = "";
-        }
+        root["Acme"]!["EmailAddress"] = string.IsNullOrWhiteSpace(domain) ? "" : email ?? "";
 
         var options = new JsonSerializerOptions { WriteIndented = true };
         var output = root.ToJsonString(options);

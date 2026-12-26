@@ -38,8 +38,8 @@ The dev server listens on `http://localhost:5206`. First run hits the
 Setup wizard at `/setup` — walk through it to create the admin user and
 configure DataRoot, then the Dashboard is reachable at `/`.
 
-For Linux setup steps (NVIDIA Container Toolkit, systemd unit, RHEL/Fedora
-SELinux notes), see `docs/LINUX-SETUP.md`.
+For Linux setup steps (NVIDIA Container Toolkit, systemd unit), see
+`docs/LINUX-SETUP.md`.
 
 ## Development workflow
 
@@ -69,7 +69,7 @@ land via pull request:
 3. **Push** your branch to `personal` / `origin`.
 4. **Open a pull request** against `master`.
 5. **Wait for CI** — the `build-and-test` job (windows-latest, dotnet 10.x)
-   plus the `Analyze (csharp)` and `Analyze (actions)` CodeQL jobs must
+   plus the `CodeQL` and `Scorecard analysis` checks must
    all go green before the PR is mergeable. Any new CodeQL alert
    introduced by the PR blocks merge until fixed or dismissed.
 6. **Merge** via `gh pr merge --squash --delete-branch <N>` or the GitHub

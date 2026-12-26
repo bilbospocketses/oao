@@ -59,9 +59,7 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 });
 
-// Data Protection (persistent key storage in DataRoot)
-var dataRoot = PlatformDefaults.ConfigValueOrDefault(
-    builder.Configuration["oao:DataRoot"], PlatformDefaults.DataRoot);
+// Data Protection (persistent key storage beside the application)
 // Store DP keys alongside the application, not in DataRoot (which can change during setup).
 // Tests override this via `oao:DpKeysPath` config to isolate per-WebApplicationFactory and
 // avoid a parallel-write race on `dp-key-protection.pfx`.

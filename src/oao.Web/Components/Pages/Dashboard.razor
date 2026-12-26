@@ -42,7 +42,10 @@
 @if (_models.Count == 0)
 {
     <div class="alert alert-info">
-        No models registered. <a href="/deploy">Deploy your first model</a>.
+        No models registered.
+        <AuthorizeView Roles="Admin">
+            <a href="/deploy">Deploy your first model</a>.
+        </AuthorizeView>
     </div>
 }
 else
@@ -54,7 +57,9 @@ else
                 <th>Name</th>
                 <th>Checkpoint</th>
                 <th>Port</th>
-                <th>Actions</th>
+                <AuthorizeView Roles="Admin">
+                    <th>Actions</th>
+                </AuthorizeView>
             </tr>
         </thead>
         <tbody>
@@ -80,20 +85,22 @@ else
                     </td>
                     <td><small class="text-muted">@model.CheckpointPath</small></td>
                     <td>@model.HostPort</td>
-                    <td>
-                        @if (model.Status == ModelStatus.Running)
-                        {
-                            <button class="btn btn-sm btn-danger" @onclick="() => RequestStop(model)"
-                                    disabled="@_isJobProcessing" title="@(_isJobProcessing ? "A TTS job is processing" : "")">Stop</button>
-                        }
-                        else
-                        {
-                            <button class="btn btn-sm btn-success" @onclick="() => RequestStart(model)"
-                                    disabled="@(_isOperating || _isJobProcessing)" title="@(_isJobProcessing ? "A TTS job is processing" : "")">Start</button>
-                            <button class="btn btn-sm btn-danger ms-1" @onclick="() => RequestRemove(model)"
-                                    disabled="@(_isOperating || _isJobProcessing)" title="@(_isJobProcessing ? "A TTS job is processing" : "")">Remove</button>
-                        }
-                    </td>
+                    <AuthorizeView Roles="Admin">
+                        <td>
+                            @if (model.Status == ModelStatus.Running)
+                            {
+                                <button class="btn btn-sm btn-danger" @onclick="() => RequestStop(model)"
+                                        disabled="@_isJobProcessing" title="@(_isJobProcessing ? "A TTS job is processing" : "")">Stop</button>
+                            }
+                            else
+                            {
+                                <button class="btn btn-sm btn-success" @onclick="() => RequestStart(model)"
+                                        disabled="@(_isOperating || _isJobProcessing)" title="@(_isJobProcessing ? "A TTS job is processing" : "")">Start</button>
+                                <button class="btn btn-sm btn-danger ms-1" @onclick="() => RequestRemove(model)"
+                                        disabled="@(_isOperating || _isJobProcessing)" title="@(_isJobProcessing ? "A TTS job is processing" : "")">Remove</button>
+                            }
+                        </td>
+                    </AuthorizeView>
                 </tr>
             }
         </tbody>

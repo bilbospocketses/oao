@@ -25,6 +25,22 @@ public static class PlatformDefaults
             ? "Git LFS is not installed. Run the following in PowerShell:\ngit lfs install\nThen click Retry."
             : "Git LFS is not installed. Install it with your package manager:\n  Debian/Ubuntu: sudo apt install git-lfs && git lfs install\n  RHEL/Fedora: sudo dnf install git-lfs && git lfs install\n  Alpine: sudo apk add git-lfs && git lfs install\nThen click Retry.";
 
+    public static string DockerInstallHint =>
+        OperatingSystem.IsWindows()
+            ? "Docker is not installed or not in PATH. Install Docker Desktop from docker.com and ensure it is running."
+            : "Docker is not installed or not in PATH. Install Docker Engine (https://docs.docker.com/engine/install/) and start its service.";
+
+    public static string DockerNotRespondingHint =>
+        OperatingSystem.IsWindows()
+            ? "Docker is not responding. Ensure Docker Desktop is installed and running."
+            : "Docker is not responding. Ensure its service is running and the user that runs this app is in the docker group.";
+
+    /// <summary>
+    /// The Fish Speech image the app is built for. The plain server-cuda tag fails at startup:
+    /// https://github.com/fishaudio/fish-speech/issues/1118
+    /// </summary>
+    public const string DefaultImageTag = "fishaudio/fish-speech:server-cuda-v2.0.0-beta";
+
     /// <summary>
     /// Returns the config value if non-empty, otherwise returns the platform default.
     /// Use this instead of ?? when reading from IConfiguration, since empty strings
