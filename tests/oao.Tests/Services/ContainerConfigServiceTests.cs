@@ -91,8 +91,8 @@ public class ContainerConfigServiceTests
     public void BuildCreateParams_SetsVolumeBinds()
     {
         using var context = CreateInMemoryContext();
-        var service = new ContainerConfigService(
-            CreateConfig(dataRoot: @"D:\DockerData\OpenAudio"), context);
+        const string root = @"D:\DockerData\OpenAudio";
+        var service = new ContainerConfigService(CreateConfig(dataRoot: root), context);
         var profile = new ModelProfile
         {
             Name = "vol-test",
@@ -102,11 +102,11 @@ public class ContainerConfigServiceTests
         };
         var result = service.BuildCreateParams(profile);
         Assert.Contains(result.HostConfig.Binds,
-            b => b == @"D:\DockerData\OpenAudio\Checkpoints:/app/checkpoints");
+            b => b == $"{Path.Combine(root, "Checkpoints")}:/app/checkpoints");
         Assert.Contains(result.HostConfig.Binds,
-            b => b == @"D:\DockerData\OpenAudio\References:/app/references");
+            b => b == $"{Path.Combine(root, "References")}:/app/references");
         Assert.Contains(result.HostConfig.Binds,
-            b => b == @"D:\DockerData\OpenAudio\Output:/app/output");
+            b => b == $"{Path.Combine(root, "Output")}:/app/output");
     }
 
     [Fact]
