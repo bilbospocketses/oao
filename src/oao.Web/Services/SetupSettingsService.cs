@@ -28,7 +28,7 @@ public class SetupSettingsService
         return Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
     }
 
-    public async Task SaveSettingsAsync(
+    public virtual async Task SaveSettingsAsync(
         string databasePath,
         string checkpointsDir,
         string referencesDir,
@@ -67,26 +67,21 @@ public class SetupSettingsService
 
         var options = new JsonSerializerOptions { WriteIndented = true };
         var output = root.ToJsonString(options);
-        await File.WriteAllTextAsync(settingsPath, output);
+        await AtomicFileWriter.WriteAllTextAsync(settingsPath, output);
 
         _logger.LogInformation("Settings saved to {Path}", settingsPath);
     }
 
     /// <summary>
-    /// Encrypts an existing unencrypted SQLite database using SQLCipher.
-    /// Creates an encrypted copy, then replaces the original.
-    /// </summary>
-    /// <summary>
-    /// Encrypts an unencrypted SQLite database file.
+    /// Encrypts an unencrypted SQLite database file using SQLCipher.
     /// Accepts a pre-made unencrypted copy so the live DB file (held by EF Core) is not touched.
     /// If <paramref name="unlockedCopyPath"/> is null, the method copies <paramref name="dbPath"/> itself.
     /// </summary>
-    public async Task EncryptDatabaseAsync(string dbPath, string key, string? unlockedCopyPath = null)
+    public virtual async Task EncryptDatabaseAsync(string dbPath, string key, string? unlockedCopyPath = null)
     {
         if (!File.Exists(dbPath))
         {
-            _logger.LogWarning("Database file not found at {Path}, skipping encryption", dbPath);
-            return;
+            throw new FileNotFoundException($"Database file not found at '{dbPath}'.", dbPath);
         }
 
         var sourcePath = unlockedCopyPath ?? dbPath;

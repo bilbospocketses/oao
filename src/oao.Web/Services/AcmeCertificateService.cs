@@ -196,16 +196,17 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
             accountKid = accountHeaders.Location?.ToString()
                 ?? throw new InvalidOperationException("Account creation did not return a Location header");
 
-            // Persist account
+            // Persist account atomically with restrictive permissions
             var keyBytes = accountKey.ExportECPrivateKey();
             var saved = new SavedAccount
             {
                 PrivateKeyBase64 = Convert.ToBase64String(keyBytes),
                 AccountUrl = accountKid
             };
-            Directory.CreateDirectory(Path.GetDirectoryName(accountPath)!);
-            await File.WriteAllTextAsync(accountPath,
-                JsonSerializer.Serialize(saved, new JsonSerializerOptions { WriteIndented = true }), ct);
+            await PersistAccountAsync(
+                accountPath,
+                JsonSerializer.Serialize(saved, new JsonSerializerOptions { WriteIndented = true }),
+                ct);
             _logger.LogInformation("Created new ACME account");
         }
 
@@ -325,11 +326,11 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
             http, order.Certificate!, "", accountKey, jwkHeader: false, kid: accountKid, nonce, ct,
             accept: "application/pem-certificate-chain");
 
-        // 10. Build PFX and persist
+        // 10. Build PFX and persist atomically with restrictive permissions
         var leafCert = X509Certificate2.CreateFromPem(certPem).CopyWithPrivateKey(certKey);
         var certPath = CertificatePath;
         var pfxBytes = leafCert.Export(X509ContentType.Pfx);
-        await File.WriteAllBytesAsync(certPath, pfxBytes, ct);
+        await PersistCertificateAsync(certPath, pfxBytes, ct);
 
         _certificate = X509CertificateLoader.LoadPkcs12(pfxBytes, null);
         _logger.LogInformation("ACME certificate installed for {Domain}, expires {Expiry}",
@@ -461,6 +462,32 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
     }
 
     private static string GetAccountPath(string dataRoot) => Path.Combine(dataRoot, "acme-account.json");
+
+    internal static readonly UnixFileMode SensitiveFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+    internal static Task PersistAccountAsync(
+        string accountPath,
+        string accountJson,
+        CancellationToken ct = default,
+        Func<FileStream, byte[], CancellationToken, Task>? writeAction = null) =>
+        AtomicFileWriter.WriteAllBytesAsync(
+            accountPath,
+            Encoding.UTF8.GetBytes(accountJson),
+            writeAction,
+            ct,
+            SensitiveFileMode);
+
+    internal static Task PersistCertificateAsync(
+        string certPath,
+        byte[] pfxBytes,
+        CancellationToken ct = default,
+        Func<FileStream, byte[], CancellationToken, Task>? writeAction = null) =>
+        AtomicFileWriter.WriteAllBytesAsync(
+            certPath,
+            pfxBytes,
+            writeAction,
+            ct,
+            SensitiveFileMode);
 
     // -----------------------------------------------------------------------
     //  ACME JSON Models

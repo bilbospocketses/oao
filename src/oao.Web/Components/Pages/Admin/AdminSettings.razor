@@ -88,7 +88,7 @@
 
         writer.WriteEndObject();
         await writer.FlushAsync();
-        await File.WriteAllBytesAsync(settingsPath, stream.ToArray());
+        await oao.Web.Services.AtomicFileWriter.WriteAllBytesAsync(settingsPath, stream.ToArray());
 
         _message = "Domain saved. Restart the application to apply HTTPS changes.";
         _loading = false;

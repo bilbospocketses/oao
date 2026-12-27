@@ -200,4 +200,28 @@ public class ContainerConfigServiceTests
         var port = await service.AllocatePortAsync();
         Assert.Equal(9001, port);
     }
+
+    [Fact]
+    public void BuildCreateParams_SetsContainerLogLimit()
+    {
+        using var context = CreateInMemoryContext();
+        var service = new ContainerConfigService(CreateConfig(), context);
+        var profile = new ModelProfile
+        {
+            Name = "log-limit-test",
+            CheckpointPath = @"D:\path",
+            ImageTag = "fishaudio/fish-speech:server-cuda",
+            HostPort = 9001,
+            EnableHalf = false,
+            Status = ModelStatus.Created
+        };
+
+        var result = service.BuildCreateParams(profile);
+
+        Assert.NotNull(result.HostConfig.LogConfig);
+        Assert.Equal("json-file", result.HostConfig.LogConfig.Type);
+        Assert.NotNull(result.HostConfig.LogConfig.Config);
+        Assert.Equal("10m", result.HostConfig.LogConfig.Config["max-size"]);
+        Assert.Equal("3", result.HostConfig.LogConfig.Config["max-file"]);
+    }
 }

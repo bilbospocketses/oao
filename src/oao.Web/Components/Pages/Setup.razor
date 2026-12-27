@@ -743,7 +743,22 @@
             }
         }
 
-        // Save all settings to appsettings.json (after user creation so DB path points to the right file)
+        // Encrypt the database BEFORE saving settings so a failed encryption never leaves a key in appsettings.json
+        if (!string.IsNullOrWhiteSpace(_databaseKey))
+        {
+            try
+            {
+                await SettingsSvc.EncryptDatabaseAsync(targetDbPath, _databaseKey.Trim());
+            }
+            catch (Exception ex)
+            {
+                _error = $"Database encryption failed: {ex.Message}. The database is unencrypted. You can retry encryption manually after restarting.";
+                _loading = false;
+                return;
+            }
+        }
+
+        // Save all settings to appsettings.json (after user creation and encryption succeed)
         try
         {
             await SettingsSvc.SaveSettingsAsync(
@@ -759,21 +774,6 @@
             _error = $"Failed to save settings: {ex.Message}";
             _loading = false;
             return;
-        }
-
-        // Encrypt the database if a key was provided in Step 4
-        if (!string.IsNullOrWhiteSpace(_databaseKey))
-        {
-            try
-            {
-                await SettingsSvc.EncryptDatabaseAsync(targetDbPath, _databaseKey.Trim());
-            }
-            catch (Exception ex)
-            {
-                _error = $"Database encryption failed: {ex.Message}. The database is unencrypted. You can retry encryption manually after restarting.";
-                _loading = false;
-                return;
-            }
         }
 
         _step = 7;

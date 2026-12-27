@@ -8,6 +8,21 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 
 ## [Unreleased]
 
+### Fixed (2026-12-27)
+- **Settings and ACME files are written safely via atomic replacement.**
+  `appsettings.json` (in Setup and Admin Settings), `acme-account.json`, and
+  `acme-cert.pfx` are now written to a unique temporary file in the same
+  directory, flushed to disk, and atomically moved over the target (with
+  restrictive `0600` permissions on Unix for ACME key/certificate files),
+  cleaning up the temporary file on failure so a crash or full disk cannot
+  leave a truncated file behind.
+- **Database encryption runs before the encryption key is saved.** Setup now
+  completes SQLCipher encryption before writing `oao:DatabaseKey` to
+  `appsettings.json`, so a failed encryption leaves no key behind.
+- **Docker model containers cap log growth.** New containers set
+  `HostConfig.LogConfig` to `json-file` with `max-size=10m` and `max-file=3`;
+  existing containers get it only when made again.
+
 ### Changed (2026-12-26)
 - **The dashboard's actions are for admins.** Start, Stop and Remove, and the
   link to the Deploy page, are shown to admins only, and the service behind
