@@ -39,8 +39,8 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
   plain SQLite bundle from `Microsoft.EntityFrameworkCore.Sqlite` with
   `Microsoft.EntityFrameworkCore.Sqlite.Core` and `SQLite3MC.PCLRaw.bundle`
   `2.8.0` (holding SQLite `3.54.1`), leaving exactly one SQLite provider in the
-  build. Every connection the app opens (EF Core, migrations, backup
-  checkpoints, setup copy, and encryption) now shares one SQLCipher 4 format
+  build. Every connection the app opens (EF Core, migrations, online
+  backups, setup copy, and encryption) now shares one SQLCipher 4 format
   configuration (`cipher=sqlcipher&legacy=4`), so existing SQLCipher 4
   databases keep opening, unencrypted databases without a key keep working as
   before, and opening an encrypted database with a missing or wrong key fails
