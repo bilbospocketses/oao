@@ -38,7 +38,7 @@ else
                 <th>Duration</th>
                 <th>Audio</th>
                 <th>Download</th>
-                <th></th>
+                <th><span class="visually-hidden">Actions</span></th>
             </tr>
         </thead>
         <tbody>
@@ -58,10 +58,13 @@ else
                     </td>
                     <td>
                         <a href="/audio/output/@log.OutputFileName" download
-                           class="btn btn-sm btn-outline-primary">DL</a>
+                           class="btn btn-sm btn-outline-primary"
+                           aria-label="Download @log.OutputFileName">DL</a>
                     </td>
                     <td>
-                        <button class="btn btn-sm btn-outline-danger" @onclick="() => RequestDelete(log)">Del</button>
+                        <button type="button" class="btn btn-sm btn-outline-danger"
+                                aria-label="Delete @log.OutputFileName"
+                                @onclick="() => RequestDelete(log)">Del</button>
                     </td>
                 </tr>
             }

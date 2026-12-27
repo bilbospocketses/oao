@@ -8,6 +8,84 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
+### Fixed (2026-12-27)
+- **A setup page left open can no longer create a second administrator.** Before creating the administrator account, Setup checks the database again and refuses if a user already exists, showing `"Setup has already been completed. Reload this page to sign in."`
+- **Setup copies and encrypts the database with SQLite's online backup interface so committed WAL data is never lost.**
+  Moving the database to a new location and making the plain backup before
+  encryption now use `SqliteConnection.BackupDatabase` instead of copying files
+  after `PRAGMA wal_checkpoint(TRUNCATE)`. Even when another reader holds an
+  older WAL snapshot open, all committed rows are captured in a self-contained
+  file needing no `-wal`/`-shm` sidecars, and the plain backup keeps mode `0600`
+  from the moment it is created. Setup also keeps non-`/setup` routes blocked
+  until Step 6 finishes and holds a SQLite `BEGIN IMMEDIATE` write lock across
+  the backup and replacement so nothing can write unnoticed in between.
+- **Setup refuses to overwrite an existing database at a different destination.**
+  Choosing a destination that already holds a file (or a leftover `-wal`/`-shm`
+  sidecar) other than the database in use is now refused in Step 1 and again
+  right before copying, with a clear message naming the existing file and asking
+  you to choose another database filename or root folder. The copy itself never
+  overwrites an unrelated file; retrying Complete Setup after a failed save in
+  the same setup session still succeeds because the page remembers its own copy,
+  while a fresh session after a restart refuses the occupied path.
+- **In-place fallback writes now honor an asked-for Unix file mode.**
+  When `AtomicFileWriter` falls back to writing in place on an unwritable folder
+  or single-file mount, an asked-for mode (such as `0600` for ACME account and
+  certificate files) is applied before the new content is written. If the mount
+  refuses mode changes, the file is written anyway with a warning naming the
+  file so certificate renewal does not fail. Writes with no asked-for mode keep
+  the existing mode unchanged.
+- **Database encryption now works with SQLite3 Multiple Ciphers (SQLCipher 4 format).**
+  Replaced the old `SQLitePCLRaw.bundle_e_sqlcipher` package and the conflicting
+  plain SQLite bundle from `Microsoft.EntityFrameworkCore.Sqlite` with
+  `Microsoft.EntityFrameworkCore.Sqlite.Core` and `SQLite3MC.PCLRaw.bundle`
+  `2.8.0` (holding SQLite `3.54.1`), leaving exactly one SQLite provider in the
+  build. Every connection the app opens (EF Core, migrations, online
+  backups, setup copy, and encryption) now shares one SQLCipher 4 format
+  configuration (`cipher=sqlcipher&legacy=4`), so existing SQLCipher 4
+  databases keep opening, unencrypted databases without a key keep working as
+  before, and opening an encrypted database with a missing or wrong key fails
+  with a clear error message. Included the SQLite3 Multiple Ciphers MIT license
+  in `THIRD-PARTY-LICENSES/SQLite3MultipleCiphers-MIT.txt` (shipped in build
+  and publish outputs) and `NOTICE`.
+- **Setup no longer overwrites an unencrypted backup left by a failed rollback.**
+  When encryption succeeds, saving settings fails, and moving the unencrypted
+  copy back also fails, pressing Complete Setup again now moves that plain copy
+  back first (and stops with the same message if restoring fails again) instead
+  of copying the encrypted database over it. Unrelated leftover copies from a
+  setup that broke off elsewhere are not moved over a newer database.
+- **Settings and ACME files are written safely via atomic replacement.**
+  `appsettings.json` (in Setup and Admin Settings), `acme-account.json`, and
+  `acme-cert.pfx` are now written to a unique temporary file in the same
+  directory, flushed to disk, and atomically moved over the target (resolving
+  symlinks first, creating the temporary file as `0600` on Unix and preserving
+  the existing file's Unix mode or Windows access list before replacement,
+  retrying transient locks with a shared bounded retry, and falling back to an
+  in-place write with a log warning only when the folder or mount refuses
+  temporary file creation or move). Admin Settings now catches and displays
+  save failures instead of failing unhandled.
+- **Database encryption runs before the encryption key is saved, with plain-copy rollback.**
+  Setup keeps an unencrypted copy beside the database until settings save
+  returns; if settings save fails, Setup moves the unencrypted copy back and
+  reports that the database is not encrypted and settings were not saved so
+  retrying works. After a successful save, Setup removes the unencrypted copy
+  and warns both on the page and in the log with its path if removal fails.
+  If encryption itself fails, Setup saves the chosen settings without the key,
+  advances to step 7, and displays the warning there.
+- **Docker model containers cap log growth.** New containers set
+  `HostConfig.LogConfig` to `json-file` with `max-size=10m` and `max-file=3`;
+  existing containers get it only when made again.
+- **Keyboard and screen-reader accessibility across dialogs, forms, and live panels.**
+  `ConfirmDialog` now exposes dialog ARIA attributes, traps focus while open
+  (including `Shift+Tab` after clicking non-focusable dialog text), closes on
+  `Escape` as Cancel, runs the confirm action before restoring focus, and
+  focuses the page heading if the triggering control was removed or disabled;
+  all visible form controls across components are paired with `<label for>`
+  and matching `id`; toast close buttons, GPU progress bar, log output pane,
+  and Generation History actions carry screen-reader names without changing
+  visible page text.
+
 ### Changed (2026-12-26)
 - **The dashboard's actions are for admins.** Start, Stop and Remove, and the
   link to the Deploy page, are shown to admins only, and the service behind

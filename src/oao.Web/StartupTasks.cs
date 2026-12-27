@@ -4,6 +4,7 @@ using System.Security.Principal;
 using oao.Web.Data;
 using oao.Web.Services;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace oao.Web;
@@ -29,24 +30,33 @@ public static class StartupTasks
         var connectionString = PlatformDefaults.ConfigValueOrDefault(
             app.Configuration.GetConnectionString("Default"),
             $"Data Source={PlatformDefaults.DbPath}");
-        if (connectionString is not null)
+        var dbPath = SqliteDatabaseConfig.TryExtractDatabasePath(connectionString);
+        if (dbPath is not null)
         {
-            var prefix = "Data Source=";
-            var idx = connectionString.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
-            {
-                var pathStart = idx + prefix.Length;
-                var semicolonIdx = connectionString.IndexOf(';', pathStart);
-                var dbPath = semicolonIdx >= 0 ? connectionString[pathStart..semicolonIdx] : connectionString[pathStart..];
-                var dbDir = Path.GetDirectoryName(Path.GetFullPath(dbPath));
-                if (dbDir is not null && !Directory.Exists(dbDir))
-                    Directory.CreateDirectory(dbDir);
-            }
+            var dbDir = Path.GetDirectoryName(dbPath);
+            if (dbDir is not null && !Directory.Exists(dbDir))
+                Directory.CreateDirectory(dbDir);
         }
 
         using var scope = app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await db.Database.MigrateAsync();
+        var hasKey = !string.IsNullOrWhiteSpace(app.Configuration["oao:DatabaseKey"]);
+        await MigrateDatabaseAsync(db, hasKey);
+    }
+
+    internal static async Task MigrateDatabaseAsync(AppDbContext db, bool hasKey)
+    {
+        try
+        {
+            await db.Database.MigrateAsync();
+        }
+        catch (SqliteException ex)
+        {
+            var translated = SqliteDatabaseConfig.TranslateOpenFailure(ex, hasKey);
+            if (translated is not null)
+                throw translated;
+            throw;
+        }
     }
 
     private static async Task SeedRolesAsync(WebApplication app)
@@ -85,20 +95,8 @@ public static class StartupTasks
         var connectionString = PlatformDefaults.ConfigValueOrDefault(
             app.Configuration.GetConnectionString("Default"),
             $"Data Source={PlatformDefaults.DbPath}");
-        if (connectionString is null) return;
-
-        // Extract the file path from "Data Source=..."
-        var dataSourcePrefix = "Data Source=";
-        var idx = connectionString.IndexOf(dataSourcePrefix, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return;
-
-        var pathStart = idx + dataSourcePrefix.Length;
-        var semicolonIdx = connectionString.IndexOf(';', pathStart);
-        var dbPath = semicolonIdx >= 0
-            ? connectionString[pathStart..semicolonIdx]
-            : connectionString[pathStart..];
-
-        if (!File.Exists(dbPath)) return;
+        var dbPath = SqliteDatabaseConfig.TryExtractDatabasePath(connectionString);
+        if (dbPath is null || !File.Exists(dbPath)) return;
 
         try
         {
@@ -143,17 +141,8 @@ public static class StartupTasks
         var connectionString = PlatformDefaults.ConfigValueOrDefault(
             app.Configuration.GetConnectionString("Default"),
             $"Data Source={PlatformDefaults.DbPath}");
-        if (connectionString is null) return;
-
-        var dataSourcePrefix = "Data Source=";
-        var idx = connectionString.IndexOf(dataSourcePrefix, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return;
-
-        var pathStart = idx + dataSourcePrefix.Length;
-        var semicolonIdx = connectionString.IndexOf(';', pathStart);
-        var configuredPath = Path.GetFullPath(semicolonIdx >= 0
-            ? connectionString[pathStart..semicolonIdx]
-            : connectionString[pathStart..]);
+        var configuredPath = SqliteDatabaseConfig.TryExtractDatabasePath(connectionString);
+        if (configuredPath is null) return;
 
         var defaultPath = Path.GetFullPath(DefaultDbPath);
 

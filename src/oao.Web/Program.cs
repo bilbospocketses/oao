@@ -73,10 +73,11 @@ var dpBuilder = builder.Services.AddDataProtection()
 ConfigurePlatformKeyProtection(dpBuilder, dpKeysPath);
 
 
-// Build SQLite connection string (with optional SQLCipher encryption)
-var connectionString = PlatformDefaults.ConfigValueOrDefault(
+// Build SQLite connection string (SQLCipher 4 format via SQLite3 Multiple Ciphers)
+var rawConnectionString = PlatformDefaults.ConfigValueOrDefault(
     builder.Configuration.GetConnectionString("Default"),
     $"Data Source={PlatformDefaults.DbPath}");
+string? resolvedDbKey = null;
 var encryptedDbKey = builder.Configuration["oao:DatabaseKey"];
 if (!string.IsNullOrWhiteSpace(encryptedDbKey))
 {
@@ -94,20 +95,21 @@ if (!string.IsNullOrWhiteSpace(encryptedDbKey))
         .CreateProtector("DatabaseKey");
     try
     {
-        var databaseKey = protector.Unprotect(encryptedDbKey);
-        connectionString += $";Password={databaseKey}";
+        resolvedDbKey = protector.Unprotect(encryptedDbKey);
     }
     catch (Exception ex)
     {
         // Fallback: the key may have been stored as plaintext before DP encryption was introduced.
-        // Log prominently so operators notice if this happens unexpectedly.
+        // Log prominently so operators notice if this happens unexpectedly (never log the key).
         var message = $"WARNING: Could not decrypt DatabaseKey ({ex.Message}). " +
                       "Using value as plaintext. If the database fails to open, " +
                       "the Data Protection keys may have been lost or rotated.";
         Console.Error.WriteLine(message);
-        connectionString += $";Password={encryptedDbKey}";
+        resolvedDbKey = encryptedDbKey;
     }
 }
+
+var connectionString = SqliteDatabaseConfig.BuildConnectionString(rawConnectionString, resolvedDbKey);
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite(connectionString));
@@ -262,10 +264,8 @@ public partial class Program
     // CI intermittently fail on `File.WriteAllBytes`. Production builds this once per process.
     private static X509Certificate2 LoadOrCreateProtectionCert(string certPath)
     {
-        const int maxAttempts = 8;
-        for (var attempt = 1; ; attempt++)
-        {
-            try
+        return FileRetry.Execute(
+            () =>
             {
                 if (File.Exists(certPath))
                     return X509CertificateLoader.LoadPkcs12FromFile(certPath, null);
@@ -295,13 +295,7 @@ public partial class Program
                 }
 
                 return X509CertificateLoader.LoadPkcs12FromFile(certPath, null);
-            }
-            catch (Exception ex) when (
-                attempt < maxAttempts &&
-                ex is IOException or UnauthorizedAccessException or CryptographicException)
-            {
-                System.Threading.Thread.Sleep(40 * attempt);
-            }
-        }
+            },
+            ex => ex is IOException or UnauthorizedAccessException or CryptographicException);
     }
 }

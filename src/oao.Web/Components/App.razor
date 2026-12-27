@@ -26,6 +26,71 @@
         window.getTheme = function() {
             return document.documentElement.getAttribute('data-theme') || 'dark';
         };
+        window.oaoDialog = (function() {
+            var active = Object.create(null);
+            var selector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+            return {
+                open: function(id, dialogEl, initialFocusEl) {
+                    if (!dialogEl) return;
+                    if (active[id]) this.close(id);
+
+                    var previousFocus = document.activeElement;
+                    var onKeyDown = function(e) {
+                        if (e.key !== 'Tab') return;
+                        var focusables = Array.prototype.slice.call(dialogEl.querySelectorAll(selector))
+                            .filter(function(el) { return el.offsetParent !== null; });
+                        if (focusables.length === 0) {
+                            e.preventDefault();
+                            dialogEl.focus();
+                            return;
+                        }
+                        var first = focusables[0];
+                        var last = focusables[focusables.length - 1];
+                        if (e.shiftKey) {
+                            if (document.activeElement === first || document.activeElement === dialogEl || !dialogEl.contains(document.activeElement)) {
+                                e.preventDefault();
+                                last.focus();
+                            }
+                        } else {
+                            if (document.activeElement === last || !dialogEl.contains(document.activeElement)) {
+                                e.preventDefault();
+                                first.focus();
+                            }
+                        }
+                    };
+
+                    dialogEl.addEventListener('keydown', onKeyDown);
+                    active[id] = { el: dialogEl, previousFocus: previousFocus, onKeyDown: onKeyDown };
+
+                    var target = initialFocusEl || dialogEl;
+                    if (target && typeof target.focus === 'function') {
+                        target.focus();
+                    }
+                },
+                close: function(id) {
+                    var entry = active[id];
+                    if (!entry) return;
+                    delete active[id];
+                    if (entry.el && entry.onKeyDown) {
+                        entry.el.removeEventListener('keydown', entry.onKeyDown);
+                    }
+                    var prev = entry.previousFocus;
+                    var prevDisabled = prev && (prev.disabled || (typeof prev.hasAttribute === 'function' && prev.hasAttribute('disabled')));
+                    if (prev && prev.isConnected && !prevDisabled && typeof prev.focus === 'function') {
+                        prev.focus();
+                        return;
+                    }
+                    var heading = document.querySelector('main h1, main h2, main h3') || document.querySelector('h1, h2, h3');
+                    if (heading && typeof heading.focus === 'function') {
+                        if (typeof heading.hasAttribute === 'function' && !heading.hasAttribute('tabindex') && typeof heading.setAttribute === 'function') {
+                            heading.setAttribute('tabindex', '-1');
+                        }
+                        heading.focus();
+                    }
+                }
+            };
+        })();
     </script>
 </body>
 </html>

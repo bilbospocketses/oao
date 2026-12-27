@@ -64,6 +64,15 @@ public class ContainerConfigService : IContainerConfigService
             },
             HostConfig = new HostConfig
             {
+                LogConfig = new LogConfig
+                {
+                    Type = "json-file",
+                    Config = new Dictionary<string, string>
+                    {
+                        ["max-size"] = "10m",
+                        ["max-file"] = "3"
+                    }
+                },
                 PortBindings = new Dictionary<string, IList<PortBinding>>
                 {
                     ["8080/tcp"] = new List<PortBinding>

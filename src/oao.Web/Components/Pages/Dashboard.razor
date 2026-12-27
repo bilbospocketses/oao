@@ -21,10 +21,13 @@
             <strong class="me-3">GPU</strong>
             @if (GpuState.MemoryTotalMb > 0)
             {
+                var memoryPercent = (int)(100.0 * GpuState.MemoryUsedMb / GpuState.MemoryTotalMb);
                 <div class="flex-grow-1 me-3">
                     <div class="progress" style="height: 20px;">
                         <div class="progress-bar" role="progressbar"
-                             style="background-color: #2563eb; width: @((int)(100.0 * GpuState.MemoryUsedMb / GpuState.MemoryTotalMb))%">
+                             aria-valuenow="@memoryPercent" aria-valuemin="0" aria-valuemax="100"
+                             aria-label="GPU memory usage"
+                             style="background-color: #2563eb; width: @(memoryPercent)%">
                             @GpuState.MemoryUsedMb / @GpuState.MemoryTotalMb MB
                         </div>
                     </div>

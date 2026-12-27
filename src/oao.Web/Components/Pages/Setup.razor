@@ -31,39 +31,39 @@
                 <p class="text-muted">Choose a root directory for all application data. The database filename can be changed below; the three folders under the root have fixed names.</p>
 
                 <div class="mb-3">
-                    <label class="form-label">Root Directory</label>
-                    <input class="form-control border-secondary" @bind="_rootDir" />
+                    <label for="setup-root-dir" class="form-label">Root Directory</label>
+                    <input id="setup-root-dir" class="form-control border-secondary" @bind="_rootDir" />
                     <small class="text-muted">All data will be stored under this directory</small>
                 </div>
                 <div class="mb-3">
-                    <label class="form-label">Database Filename</label>
+                    <label for="setup-db-filename" class="form-label">Database Filename</label>
                     <div class="input-group">
                         <span class="input-group-text" style="background-color: var(--bg-surface-alt); color: var(--text-secondary); border-color: var(--border-color);">@(_rootDir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar)</span>
-                        <input class="form-control border-secondary" @bind="_dbFileName" />
+                        <input id="setup-db-filename" class="form-control border-secondary" @bind="_dbFileName" />
                     </div>
                     <small class="text-muted">SQLite database file</small>
                 </div>
                 <div class="mb-3">
-                    <label class="form-label">Checkpoints Folder</label>
+                    <label for="setup-checkpoints-folder" class="form-label">Checkpoints Folder</label>
                     <div class="input-group">
                         <span class="input-group-text" style="background-color: var(--bg-surface-alt); color: var(--text-secondary); border-color: var(--border-color);">@(_rootDir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar)</span>
-                        <input class="form-control border-secondary" value="@CheckpointsFolderName" readonly />
+                        <input id="setup-checkpoints-folder" class="form-control border-secondary" value="@CheckpointsFolderName" readonly />
                     </div>
                     <small class="text-muted">Model checkpoint files (e.g. s2-pro)</small>
                 </div>
                 <div class="mb-3">
-                    <label class="form-label">References Folder</label>
+                    <label for="setup-references-folder" class="form-label">References Folder</label>
                     <div class="input-group">
                         <span class="input-group-text" style="background-color: var(--bg-surface-alt); color: var(--text-secondary); border-color: var(--border-color);">@(_rootDir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar)</span>
-                        <input class="form-control border-secondary" value="@ReferencesFolderName" readonly />
+                        <input id="setup-references-folder" class="form-control border-secondary" value="@ReferencesFolderName" readonly />
                     </div>
                     <small class="text-muted">Voice reference audio samples for cloning</small>
                 </div>
                 <div class="mb-3">
-                    <label class="form-label">Output Folder</label>
+                    <label for="setup-output-folder" class="form-label">Output Folder</label>
                     <div class="input-group">
                         <span class="input-group-text" style="background-color: var(--bg-surface-alt); color: var(--text-secondary); border-color: var(--border-color);">@(_rootDir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar)</span>
-                        <input class="form-control border-secondary" value="@OutputFolderName" readonly />
+                        <input id="setup-output-folder" class="form-control border-secondary" value="@OutputFolderName" readonly />
                     </div>
                     <small class="text-muted">Generated speech audio files</small>
                 </div>
@@ -197,21 +197,21 @@
                 <p class="text-muted small">When deploying models, each container is assigned a port from this range. Most users need only 1-2 ports unless running multiple models on a high-end GPU.</p>
                 <div class="row mb-3">
                     <div class="col">
-                        <label class="form-label">Start Port</label>
-                        <input type="number" class="form-control border-secondary" @bind="_portStart" />
+                        <label for="setup-port-start" class="form-label">Start Port</label>
+                        <input id="setup-port-start" type="number" class="form-control border-secondary" @bind="_portStart" />
                     </div>
                     <div class="col">
-                        <label class="form-label">End Port</label>
-                        <input type="number" class="form-control border-secondary" @bind="_portEnd" />
+                        <label for="setup-port-end" class="form-label">End Port</label>
+                        <input id="setup-port-end" type="number" class="form-control border-secondary" @bind="_portEnd" />
                     </div>
                 </div>
 
                 <h6 class="mt-4">Database Encryption</h6>
                 <p class="text-muted small">Encrypt the SQLite database at rest using SQLCipher. Strongly recommended. The key is stored in appsettings.json and is required to open the database on future startups.</p>
                 <div class="mb-3">
-                    <label class="form-label">Database Encryption Key</label>
+                    <label for="setup-database-key" class="form-label">Database Encryption Key</label>
                     <div class="input-group">
-                        <input class="form-control border-secondary" @bind="_databaseKey"
+                        <input id="setup-database-key" class="form-control border-secondary" @bind="_databaseKey"
                                placeholder="Leave blank to skip encryption" />
                         <button type="button" class="btn btn-outline-light" @onclick="GenerateDatabaseKey">Generate</button>
                     </div>
@@ -235,15 +235,15 @@
                 <h6 class="mt-4">Domain & HTTPS (Optional)</h6>
                 <p class="text-muted small">By default, the app runs on port 5206 over HTTP. If you have a domain name pointing to this server and want automatic HTTPS via Let's Encrypt, enter it below. Otherwise, leave blank.</p>
                 <div class="mb-3">
-                    <label class="form-label">Domain</label>
-                    <input class="form-control border-secondary" @bind="_domain" placeholder="e.g. oao.example.com" />
+                    <label for="setup-domain" class="form-label">Domain</label>
+                    <input id="setup-domain" class="form-control border-secondary" @bind="_domain" placeholder="e.g. oao.example.com" />
                 </div>
 
                 @if (!string.IsNullOrWhiteSpace(_domain))
                 {
                     <div class="mb-3">
-                        <label class="form-label">Email Address (required for Let's Encrypt)</label>
-                        <input class="form-control border-secondary" @bind="_email" placeholder="admin@example.com" />
+                        <label for="setup-email" class="form-label">Email Address (required for Let's Encrypt)</label>
+                        <input id="setup-email" class="form-control border-secondary" @bind="_email" placeholder="admin@example.com" />
                     </div>
                     <div class="alert alert-info small">
                         <strong>Important:</strong> After setup, restart the app and navigate to <strong>https://@_domain</strong>.
@@ -267,23 +267,25 @@
 
                 <EditForm Model="_adminModel" OnValidSubmit="CreateAdmin" FormName="setup-admin">
                     <div class="mb-3">
-                        <label class="form-label">Username</label>
-                        <InputText @bind-Value="_adminModel.Username" class="form-control border-secondary" />
+                        <label for="setup-admin-username" class="form-label">Username</label>
+                        <InputText id="setup-admin-username" @bind-Value="_adminModel.Username" class="form-control border-secondary" />
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Display Name</label>
-                        <InputText @bind-Value="_adminModel.DisplayName" class="form-control border-secondary" />
+                        <label for="setup-admin-display-name" class="form-label">Display Name</label>
+                        <InputText id="setup-admin-display-name" @bind-Value="_adminModel.DisplayName" class="form-control border-secondary" />
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Password</label>
-                        <InputText @bind-Value="_adminModel.Password" type="password" class="form-control border-secondary" />
+                        <label for="setup-admin-password" class="form-label">Password</label>
+                        <InputText id="setup-admin-password" @bind-Value="_adminModel.Password" type="password" class="form-control border-secondary" />
                         <div class="form-text text-muted">8+ characters, upper, lower, digit, special character.</div>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Confirm Password</label>
-                        <InputText @bind-Value="_adminModel.ConfirmPassword" type="password" class="form-control border-secondary" />
+                        <label for="setup-admin-confirm-password" class="form-label">Confirm Password</label>
+                        <InputText id="setup-admin-confirm-password" @bind-Value="_adminModel.ConfirmPassword" type="password" class="form-control border-secondary" />
                     </div>
-                    <button type="submit" class="btn btn-primary w-100">Next</button>
+                    <button type="submit" class="btn btn-primary w-100" disabled="@_loading">
+                        @(_loading ? "Creating admin..." : "Next")
+                    </button>
                 </EditForm>
             }
             else if (_step == 6)
@@ -298,14 +300,14 @@
                         <img src="@_qrDataUri" alt="TOTP QR Code" style="width: 200px; height: 200px;" />
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Manual Key</label>
-                        <input type="text" readonly class="form-control border-secondary text-center" value="@_manualKey" />
+                        <label for="setup-totp-manual-key" class="form-label">Manual Key</label>
+                        <input id="setup-totp-manual-key" type="text" readonly class="form-control border-secondary text-center" value="@_manualKey" />
                     </div>
                 }
 
                 <div class="mb-3">
-                    <label class="form-label">Enter 6-digit code to verify</label>
-                    <InputText @bind-Value="_totpCode" class="form-control border-secondary text-center" maxlength="6" />
+                    <label for="setup-totp-code" class="form-label">Enter 6-digit code to verify</label>
+                    <InputText id="setup-totp-code" @bind-Value="_totpCode" class="form-control border-secondary text-center" maxlength="6" />
                 </div>
                 <button class="btn btn-primary w-100" @onclick="VerifyTotpAndComplete" disabled="@_loading">
                     @(_loading ? "Completing setup..." : "Complete Setup")
@@ -315,6 +317,15 @@
             {
                 @* --- Step 7: Setup Complete --- *@
                 <h5>Setup Complete</h5>
+
+                @if (!string.IsNullOrEmpty(_encryptionWarning))
+                {
+                    <div class="alert alert-warning">@_encryptionWarning</div>
+                }
+                @if (!string.IsNullOrEmpty(_plainBackupWarning))
+                {
+                    <div class="alert alert-warning">@_plainBackupWarning</div>
+                }
 
                 @if (DownloadSvc.HasActiveDownloads)
                 {
@@ -357,7 +368,7 @@
                         {
                             <p><strong>Domain:</strong> @_domain</p>
                         }
-                        <p><strong>Database encryption:</strong> @(string.IsNullOrWhiteSpace(_databaseKey) ? "Disabled" : "Enabled (SQLCipher)")</p>
+                        <p><strong>Database encryption:</strong> @(_databaseEncrypted ? "Enabled (SQLCipher)" : "Disabled")</p>
                         <p><strong>Admin account:</strong> @_adminModel.Username</p>
                         <p><strong>TOTP:</strong> Enabled</p>
                     </div>
@@ -383,6 +394,14 @@
 @code {
     private int _step = 1;
     private string? _error;
+    private string? _encryptionWarning;
+    private string? _plainBackupWarning;
+    private bool _databaseEncrypted;
+    private string? _pendingRestorePlainBackupPath;
+    private string? _pendingRestoreTargetDbPath;
+    private string? _pendingRestoreSaveError;
+    private string? _copiedDatabasePath;
+    private bool _ownsInteractiveSetup;
     private string? _preCheckError;
     private bool _loading;
 
@@ -445,6 +464,12 @@
 
     protected override async Task OnInitializedAsync()
     {
+        if (SettingsSvc.IsInteractiveSetupInProgress)
+        {
+            _error = "Setup is currently in progress in another session.";
+            return;
+        }
+
         if (await UserManager.Users.AnyAsync())
         {
             Nav.NavigateTo("/", forceLoad: true);
@@ -472,6 +497,32 @@
         // Trim whitespace
         _rootDir = _rootDir.Trim();
         _dbFileName = _dbFileName.Trim();
+
+        // Refuse a destination that already holds a file (or SQLite sidecar) that is not the active DB.
+        string targetDbPath;
+        try
+        {
+            targetDbPath = Path.GetFullPath(_databasePath);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Invalid database path '{_databasePath}': {ex.Message}";
+            return;
+        }
+
+        var currentDbPath = GetCurrentDatabasePath();
+        var isSameAsCurrent = currentDbPath is not null &&
+            SetupSettingsService.AreSameDatabasePath(currentDbPath, targetDbPath);
+
+        if (!isSameAsCurrent)
+        {
+            var occupiedPath = SetupSettingsService.FindOccupiedDestinationPath(targetDbPath);
+            if (occupiedPath is not null)
+            {
+                _error = SetupSettingsService.FormatOccupiedDestinationMessage(occupiedPath);
+                return;
+            }
+        }
 
         // Ensure root directory exists
         try
@@ -644,38 +695,161 @@
 
     private async Task CreateAdmin()
     {
-        _error = null;
-
-        if (string.IsNullOrWhiteSpace(_adminModel.Username))
-        { _error = "Username is required."; return; }
-        if (string.IsNullOrWhiteSpace(_adminModel.DisplayName))
-        { _error = "Display name is required."; return; }
-        if (_adminModel.Password != _adminModel.ConfirmPassword)
-        { _error = "Passwords do not match."; return; }
-
-        var user = new AppUser
-        {
-            UserName = _adminModel.Username,
-            DisplayName = _adminModel.DisplayName,
-            MustChangePassword = false,
-            MustSetupTotp = true,
-            CreatedAt = DateTimeOffset.UtcNow
-        };
-
-        var result = await UserManager.CreateAsync(user, _adminModel.Password);
-        if (!result.Succeeded)
-        {
-            _error = string.Join(" ", result.Errors.Select(e => e.Description));
+        if (_loading)
             return;
+
+        _error = null;
+        _loading = true;
+        try
+        {
+            if (_createdUser is not null)
+            {
+                _adminModel.Username = _createdUser.UserName ?? _adminModel.Username;
+                await LoadTotpSetupAsync(_createdUser);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(_adminModel.Username))
+            { _error = "Username is required."; return; }
+            if (string.IsNullOrWhiteSpace(_adminModel.DisplayName))
+            { _error = "Display name is required."; return; }
+            if (_adminModel.Password != _adminModel.ConfirmPassword)
+            { _error = "Passwords do not match."; return; }
+
+            if (!_ownsInteractiveSetup && !SettingsSvc.TryBeginInteractiveSetup())
+            {
+                _error = "Setup is already in progress in another session.";
+                return;
+            }
+
+            _ownsInteractiveSetup = true;
+
+            bool anyUsersExist;
+            try
+            {
+                anyUsersExist = await UserManager.Users.AnyAsync();
+            }
+            catch (Exception ex)
+            {
+                ReleaseInteractiveSetup();
+                _error = $"Could not verify setup status: {ex.Message}";
+                return;
+            }
+
+            if (anyUsersExist)
+            {
+                ReleaseInteractiveSetup();
+                _error = "Setup has already been completed. Reload this page to sign in.";
+                return;
+            }
+
+            var user = new AppUser
+            {
+                UserName = _adminModel.Username,
+                DisplayName = _adminModel.DisplayName,
+                MustChangePassword = false,
+                MustSetupTotp = true,
+                CreatedAt = DateTimeOffset.UtcNow
+            };
+
+            IdentityResult result;
+            try
+            {
+                result = await UserManager.CreateAsync(user, _adminModel.Password);
+            }
+            catch (Exception ex)
+            {
+                ReleaseInteractiveSetup();
+                _error = $"Failed to create administrator account: {ex.Message}";
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                ReleaseInteractiveSetup();
+                _error = string.Join(" ", result.Errors.Select(e => e.Description));
+                return;
+            }
+
+            IdentityResult roleResult;
+            try
+            {
+                roleResult = await UserManager.AddToRoleAsync(user, "Admin");
+            }
+            catch (Exception ex)
+            {
+                await RollbackCreatedAdminAsync(user, ex.Message);
+                return;
+            }
+
+            if (!roleResult.Succeeded)
+            {
+                var roleError = string.Join(" ", roleResult.Errors.Select(e => e.Description));
+                await RollbackCreatedAdminAsync(user, roleError);
+                return;
+            }
+
+            _createdUser = user;
+
+            await LoadTotpSetupAsync(user);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadTotpSetupAsync(AppUser user)
+    {
+        try
+        {
+            var (manualKey, qrDataUri) = await TotpService.GenerateSetupInfoAsync(user, "Open Audio Orchestrator");
+            _manualKey = manualKey;
+            _qrDataUri = qrDataUri;
+            _step = 6;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to generate authenticator setup information: {ex.Message}";
+        }
+    }
+
+    private async Task RollbackCreatedAdminAsync(AppUser user, string roleFailureDetail)
+    {
+        var roleMessage = string.IsNullOrWhiteSpace(roleFailureDetail)
+            ? "Failed to assign the Admin role."
+            : $"Failed to assign the Admin role: {roleFailureDetail.TrimEnd('.')}.";
+
+        string? deleteFailure = null;
+        try
+        {
+            var deleteResult = await UserManager.DeleteAsync(user);
+            if (!deleteResult.Succeeded)
+            {
+                deleteFailure = string.Join(" ", deleteResult.Errors.Select(e => e.Description));
+                if (string.IsNullOrWhiteSpace(deleteFailure))
+                    deleteFailure = "unknown error";
+            }
+        }
+        catch (Exception deleteEx)
+        {
+            deleteFailure = deleteEx.Message;
         }
 
-        await UserManager.AddToRoleAsync(user, "Admin");
-        _createdUser = user;
+        ReleaseInteractiveSetup();
 
-        var (manualKey, qrDataUri) = await TotpService.GenerateSetupInfoAsync(user, "Open Audio Orchestrator");
-        _manualKey = manualKey;
-        _qrDataUri = qrDataUri;
-        _step = 6;
+        _error = deleteFailure is not null
+            ? $"{roleMessage} Could not delete the created user '{user.UserName}': {deleteFailure}"
+            : roleMessage;
+    }
+
+    private void ReleaseInteractiveSetup()
+    {
+        if (_ownsInteractiveSetup)
+        {
+            SettingsSvc.EndInteractiveSetup();
+            _ownsInteractiveSetup = false;
+        }
     }
 
     // --- Step 6: TOTP ---
@@ -683,6 +857,9 @@
     private async Task VerifyTotpAndComplete()
     {
         _error = null;
+        _encryptionWarning = null;
+        _plainBackupWarning = null;
+        _databaseEncrypted = false;
         _loading = true;
 
         if (_createdUser is null)
@@ -690,6 +867,30 @@
             _error = "Setup error. Please refresh and start over.";
             _loading = false;
             return;
+        }
+
+        using var completionGate = await SettingsSvc.AcquireSetupCompletionGateAsync();
+
+        // If a prior attempt encrypted the database, failed to save settings, and failed to move
+        // the unencrypted copy back, move that copy back first before touching anything else so a
+        // retry can never overwrite the only unencrypted copy. Unrelated leftover copies from a
+        // setup that broke off elsewhere do not set these fields and are never moved over a DB.
+        if (_pendingRestorePlainBackupPath is not null && _pendingRestoreTargetDbPath is not null)
+        {
+            try
+            {
+                await SettingsSvc.RestorePlainDatabaseBackupAsync(_pendingRestoreTargetDbPath, _pendingRestorePlainBackupPath);
+                _pendingRestorePlainBackupPath = null;
+                _pendingRestoreTargetDbPath = null;
+                _pendingRestoreSaveError = null;
+                _databaseEncrypted = false;
+            }
+            catch (Exception restoreEx)
+            {
+                _error = $"Failed to save settings: {_pendingRestoreSaveError}. Could not restore the unencrypted database copy from '{_pendingRestorePlainBackupPath}' ({restoreEx.Message}); it holds your unencrypted database.";
+                _loading = false;
+                return;
+            }
         }
 
         var isValid = await TotpService.VerifyCodeAsync(_createdUser, _totpCode.Trim());
@@ -704,33 +905,36 @@
         _createdUser.MustSetupTotp = false;
         await UserManager.UpdateAsync(_createdUser);
 
-        // Move the database file to the user-specified path if different from the current location
+        // Move the database file to the user-specified path if different from the current location.
         var currentDbPath = GetCurrentDatabasePath();
         var targetDbPath = Path.GetFullPath(_databasePath);
-        if (currentDbPath is not null && !string.Equals(currentDbPath, targetDbPath, StringComparison.OrdinalIgnoreCase))
+        if (currentDbPath is not null && !SetupSettingsService.AreSameDatabasePath(currentDbPath, targetDbPath))
         {
+            var isOwnPriorCopy = _copiedDatabasePath is not null &&
+                SetupSettingsService.AreSameDatabasePath(_copiedDatabasePath, targetDbPath);
+
+            if (!isOwnPriorCopy)
+            {
+                var occupiedPath = SetupSettingsService.FindOccupiedDestinationPath(targetDbPath);
+                if (occupiedPath is not null)
+                {
+                    _error = SetupSettingsService.FormatOccupiedDestinationMessage(occupiedPath);
+                    _loading = false;
+                    return;
+                }
+            }
+
             try
             {
-                // Flush WAL data into the main DB file before copying,
-                // otherwise the copy may be missing recently committed data (e.g. the admin user).
-                using (var checkpoint = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={currentDbPath}"))
+                await using (await SettingsSvc.AcquireDatabaseWriteLockAsync(currentDbPath))
                 {
-                    await checkpoint.OpenAsync();
-                    using var cmd = checkpoint.CreateCommand();
-                    cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
-                    await cmd.ExecuteNonQueryAsync();
+                    await SettingsSvc.CopyDatabaseToNewPathAsync(
+                        currentDbPath,
+                        targetDbPath,
+                        allowOverwriteOwnCopy: isOwnPriorCopy);
                 }
 
-                var targetDir = Path.GetDirectoryName(targetDbPath);
-                if (targetDir is not null && !Directory.Exists(targetDir))
-                    Directory.CreateDirectory(targetDir);
-                File.Copy(currentDbPath, targetDbPath, overwrite: true);
-
-                // WAL/SHM should be empty after TRUNCATE checkpoint, but copy if they exist
-                var walSrc = currentDbPath + "-wal";
-                var shmSrc = currentDbPath + "-shm";
-                if (File.Exists(walSrc)) File.Copy(walSrc, targetDbPath + "-wal", overwrite: true);
-                if (File.Exists(shmSrc)) File.Copy(shmSrc, targetDbPath + "-shm", overwrite: true);
+                _copiedDatabasePath = targetDbPath;
 
                 // Original files can't be deleted now (EF Core holds the lock).
                 // StartupTasks.CleanupOldDatabase() handles this on next restart.
@@ -743,7 +947,47 @@
             }
         }
 
-        // Save all settings to appsettings.json (after user creation so DB path points to the right file)
+        // Keep an unencrypted copy beside the database until settings save returns;
+        // if encryption fails, save chosen settings without the key and show a warning on step 7.
+        var requestedKey = string.IsNullOrWhiteSpace(_databaseKey) ? null : _databaseKey.Trim();
+        var keyToSave = requestedKey;
+        string? plainBackupPath = null;
+
+        if (requestedKey is not null)
+        {
+            try
+            {
+                await using (await SettingsSvc.AcquireDatabaseWriteLockAsync(targetDbPath))
+                {
+                    plainBackupPath = await SettingsSvc.CreatePlainDatabaseBackupAsync(targetDbPath);
+                    await SettingsSvc.EncryptDatabaseAsync(targetDbPath, requestedKey, unlockedCopyPath: plainBackupPath);
+                }
+
+                _databaseEncrypted = true;
+            }
+            catch (Exception ex)
+            {
+                keyToSave = null;
+                _databaseEncrypted = false;
+                _encryptionWarning = $"Database encryption failed: {ex.Message}. Your chosen settings were saved without encryption, and the database is not encrypted.";
+
+                if (plainBackupPath is not null)
+                {
+                    try
+                    {
+                        await SettingsSvc.DeletePlainDatabaseBackupAsync(plainBackupPath);
+                    }
+                    catch (Exception deleteEx)
+                    {
+                        _plainBackupWarning = $"Warning: Could not remove the unencrypted database copy at '{plainBackupPath}' ({deleteEx.Message}). It holds your unencrypted database; please delete it manually.";
+                    }
+
+                    plainBackupPath = null;
+                }
+            }
+        }
+
+        // Save all settings to appsettings.json (with key if encrypted, without key otherwise)
         try
         {
             await SettingsSvc.SaveSettingsAsync(
@@ -752,32 +996,56 @@
                 _portStart, _portEnd,
                 string.IsNullOrWhiteSpace(_domain) ? null : _domain.Trim(),
                 string.IsNullOrWhiteSpace(_email) ? null : _email.Trim(),
-                string.IsNullOrWhiteSpace(_databaseKey) ? null : _databaseKey.Trim());
+                keyToSave);
         }
         catch (Exception ex)
         {
-            _error = $"Failed to save settings: {ex.Message}";
+            if (plainBackupPath is not null)
+            {
+                try
+                {
+                    await SettingsSvc.RestorePlainDatabaseBackupAsync(targetDbPath, plainBackupPath);
+                    _databaseEncrypted = false;
+                    _error = $"Failed to save settings: {ex.Message}. The database is not encrypted and the settings were not saved.";
+                }
+                catch (Exception restoreEx)
+                {
+                    _pendingRestorePlainBackupPath = plainBackupPath;
+                    _pendingRestoreTargetDbPath = targetDbPath;
+                    _pendingRestoreSaveError = ex.Message;
+                    _error = $"Failed to save settings: {ex.Message}. Could not restore the unencrypted database copy from '{plainBackupPath}' ({restoreEx.Message}); it holds your unencrypted database.";
+                }
+            }
+            else
+            {
+                _error = $"Failed to save settings: {ex.Message}. The settings were not saved.";
+            }
+
+            _encryptionWarning = null;
             _loading = false;
             return;
         }
 
-        // Encrypt the database if a key was provided in Step 4
-        if (!string.IsNullOrWhiteSpace(_databaseKey))
+        // Remove the plain copy only after settings have been saved; warn on page and log if removal fails.
+        if (plainBackupPath is not null)
         {
             try
             {
-                await SettingsSvc.EncryptDatabaseAsync(targetDbPath, _databaseKey.Trim());
+                await SettingsSvc.DeletePlainDatabaseBackupAsync(plainBackupPath);
             }
-            catch (Exception ex)
+            catch (Exception deleteEx)
             {
-                _error = $"Database encryption failed: {ex.Message}. The database is unencrypted. You can retry encryption manually after restarting.";
-                _loading = false;
-                return;
+                _plainBackupWarning = $"Warning: Could not remove the unencrypted database copy at '{plainBackupPath}' ({deleteEx.Message}). It holds your unencrypted database; please delete it manually.";
             }
         }
 
         _step = 7;
         _loading = false;
+        if (_ownsInteractiveSetup)
+        {
+            SettingsSvc.EndInteractiveSetup();
+            _ownsInteractiveSetup = false;
+        }
 
         if (DownloadSvc.HasActiveDownloads)
         {
@@ -799,18 +1067,17 @@
         var connStr = PlatformDefaults.ConfigValueOrDefault(
             Config.GetConnectionString("Default"),
             $"Data Source={PlatformDefaults.DbPath}");
-        if (connStr is null) return null;
-        var prefix = "Data Source=";
-        var idx = connStr.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return null;
-        var pathStart = idx + prefix.Length;
-        var semicolonIdx = connStr.IndexOf(';', pathStart);
-        var path = semicolonIdx >= 0 ? connStr[pathStart..semicolonIdx] : connStr[pathStart..];
-        return Path.GetFullPath(path);
+        return oao.Web.Data.SqliteDatabaseConfig.TryExtractDatabasePath(connStr);
     }
 
     public ValueTask DisposeAsync()
     {
+        if (_ownsInteractiveSetup)
+        {
+            SettingsSvc.EndInteractiveSetup();
+            _ownsInteractiveSetup = false;
+        }
+
         _disposeCts.Cancel();
         _disposeCts.Dispose();
         _downloadTimer?.Dispose();

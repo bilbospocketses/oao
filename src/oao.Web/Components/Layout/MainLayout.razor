@@ -21,7 +21,7 @@
         <div class="toast show @(_toast.Success ? "border-success" : "border-danger")" role="alert">
             <div class="toast-header">
                 <strong class="me-auto">TTS @(_toast.Success ? "Complete" : "Failed")</strong>
-                <button type="button" class="btn-close btn-close-white" @onclick="() => _toast = null"></button>
+                <button type="button" class="btn-close btn-close-white" aria-label="Close" @onclick="() => _toast = null"></button>
             </div>
             <div class="toast-body">
                 @if (_toast.Success)

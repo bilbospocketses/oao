@@ -16,12 +16,12 @@
             <form method="post" action="/api/auth/login">
                 <AntiforgeryToken />
                 <div class="mb-3">
-                    <label class="form-label">Username</label>
-                    <input name="username" class="form-control border-secondary" required />
+                    <label for="login-username" class="form-label">Username</label>
+                    <input id="login-username" name="username" class="form-control border-secondary" required />
                 </div>
                 <div class="mb-3">
-                    <label class="form-label">Password</label>
-                    <input name="password" type="password" class="form-control border-secondary" required />
+                    <label for="login-password" class="form-label">Password</label>
+                    <input id="login-password" name="password" type="password" class="form-control border-secondary" required />
                 </div>
                 <button type="submit" class="btn btn-primary w-100">Sign In</button>
             </form>

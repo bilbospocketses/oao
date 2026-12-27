@@ -26,7 +26,7 @@ Open Audio Orchestrator runs locally on Windows or Linux and manages [Fish Speec
 - **Authentication** — ASP.NET Identity with mandatory TOTP/MFA, cryptographic one-time sign-in tokens, rate-limited auth endpoints (login + TOTP completion, 10 req/min per IP), and account lockout (15-minute lockout after 5 failed attempts)
 - **Role-based access control** — Admin (full access) and User (read-only dashboard, container logs, TTS, voice browsing, own history)
 - **Authenticated file serving** — audio output and reference files served through authorized endpoints with canonical path traversal protection
-- **Database encryption** — optional SQLCipher at-rest encryption configured during setup; encryption key protected by ASP.NET Data Protection API; database file permissions automatically restricted to the app user
+- **Database encryption** — optional at-rest encryption via SQLite3 Multiple Ciphers (SQLCipher 4 format) configured during setup; encryption key protected by ASP.NET Data Protection API; database file permissions automatically restricted to the app user
 - **Light/dark theme** — per-user theme preference stored in the database; neutral grey dark theme and clean white light theme; instant toggle in the navbar
 - **Security headers** — CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy
 - **First-run setup wizard** — 7-step guided installer covering database location, data directories, model download, Docker image pull, server configuration (including database encryption), admin account creation, and TOTP enrollment
@@ -79,7 +79,7 @@ Most settings are configured automatically by the setup wizard. The app auto-det
 | `oao:DockerNetworkName` | Docker bridge network name (default: `oao-network`) |
 | `oao:HealthCheckIntervalSeconds` | Health check frequency in seconds (default: `30`) |
 | `oao:Domain` | FQDN for Let's Encrypt (blank = localhost); setting it accepts Let's Encrypt's terms of service |
-| `oao:DatabaseKey` | SQLCipher encryption key (Data Protection encrypted) |
+| `oao:DatabaseKey` | Database encryption key (SQLite3 Multiple Ciphers, SQLCipher 4 format; Data Protection encrypted) |
 | `oao:AdminUser` | Seed admin username (env var override) |
 | `oao:AdminPassword` | Seed admin password (env var override) |
 | `Acme:EmailAddress` | Email for certificate renewal notices |
@@ -89,7 +89,7 @@ For automated deployments, set `oao__AdminUser` and `oao__AdminPassword` as envi
 ## Architecture
 
 - **Blazor Server** (.NET 10) — interactive server-side UI with light/dark theme toggle (per-user preference)
-- **SQLite** (EF Core) — model profiles, voice library, generation logs, TTS job queue, Identity tables; optional SQLCipher at-rest encryption
+- **SQLite** (EF Core) — model profiles, voice library, generation logs, TTS job queue, Identity tables; optional at-rest encryption via SQLite3 Multiple Ciphers (SQLCipher 4 format)
 - **Docker.DotNet** — container lifecycle management and exec API for TTS generation (no shell-out)
 - **docker exec (SDK)** — TTS generation runs inside the container via Docker SDK exec, writing output to mounted volume; survives app restarts
 - **OrchestratorEventBus** — singleton in-process event bus with weak-reference subscriptions for real-time UI updates (replaces client-side SignalR hub connections)

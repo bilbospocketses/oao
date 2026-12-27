@@ -31,4 +31,8 @@
     <ProjectReference Include="..\..\src\oao.Web\oao.Web.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="TestData\sqlcipher4-legacy-fixture.db" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

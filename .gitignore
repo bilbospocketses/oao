@@ -4,6 +4,7 @@ obj/
 *.suo
 .vs/
 *.db
+!tests/oao.Tests/TestData/sqlcipher4-legacy-fixture.db
 *.db-shm
 *.db-wal
 appsettings.Development.json
