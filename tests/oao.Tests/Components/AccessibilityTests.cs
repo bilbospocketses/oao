@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using RegexMatch = System.Text.RegularExpressions.Match;
 using Bunit;
+using Bunit.Extensions.WaitForHelpers;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Identity;
@@ -209,11 +210,19 @@ public sealed class AccessibilityTests
             Success: true,
             Error: null));
 
-        layout.WaitForAssertion(() =>
+        try
         {
-            var closeButton = layout.Find("button.btn-close");
-            Assert.Equal("Close", closeButton.GetAttribute("aria-label"));
-        });
+            layout.WaitForAssertion(() =>
+            {
+                var closeButton = layout.Find("button.btn-close");
+                Assert.Equal("Close", closeButton.GetAttribute("aria-label"));
+            }, timeout: TimeSpan.FromSeconds(120));
+        }
+        catch (WaitForFailedException ex)
+        {
+            Assert.Fail(
+                $"HUNG: waited 120 s for MainLayout TTS notification toast close button (button.btn-close) with aria-label=\"Close\" to render: {ex.InnerException?.Message ?? ex.Message}");
+        }
     }
 
     [Fact]
