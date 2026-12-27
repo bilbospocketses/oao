@@ -21,14 +21,15 @@ the maintainer at the email address on their GitHub profile.
 
 ## Supported versions
 
-oao is pre-stable — there is no released version yet. Security fixes are
-applied to the tip of `master`. Phase tags `v0.1.0-phase1` through
+`0.7.0` is the first release, still pre-stable; security fixes land on `master`
+and go out with the next release. Phase tags `v0.1.0-phase1` through
 `v0.6.0-phase6` are historical milestones, not maintained release branches;
 do not run them in any setting where security matters.
 
 | Version | Supported          |
 | ------- | ------------------ |
 | `master` (HEAD) | Yes — security fixes land here |
+| Latest release (`0.7.0`) | Yes — fixes ship in the next release |
 | Phase tags (`v0.x.0-phaseN`) | No — historical only |
 
 ## Response expectations
