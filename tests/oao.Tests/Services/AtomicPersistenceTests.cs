@@ -113,6 +113,121 @@ public sealed class AtomicPersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task AcmePersistAccount_InPlaceFallback_SetsRestrictiveModeBeforeWriting()
+    {
+        var readOnlyDir = Path.Combine(_folder, "acme-ro-dir");
+        Directory.CreateDirectory(readOnlyDir);
+        var accountPath = Path.Combine(readOnlyDir, "acme-account.json");
+        const string original = "{\"AccountUrl\":\"https://old.example/acct/1\"}";
+        const string updated = "{\"AccountUrl\":\"https://new.example/acct/2\"}";
+        await File.WriteAllTextAsync(accountPath, original);
+        var logger = new ListLogger();
+
+        if (!OperatingSystem.IsWindows())
+        {
+            var wideMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+            File.SetUnixFileMode(accountPath, wideMode);
+            var origDirMode = File.GetUnixFileMode(readOnlyDir);
+            try
+            {
+                File.SetUnixFileMode(readOnlyDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                UnixFileMode? modeBeforeWrite = null;
+
+                await AcmeCertificateService.PersistAccountAsync(
+                    accountPath,
+                    updated,
+                    writeAction: async (fs, bytes, ct) =>
+                    {
+                        if (!OperatingSystem.IsWindows())
+                            modeBeforeWrite = File.GetUnixFileMode(accountPath);
+                        await fs.WriteAsync(bytes, ct);
+                    },
+                    logger: logger);
+
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, modeBeforeWrite);
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(accountPath));
+                Assert.Equal(updated, await File.ReadAllTextAsync(accountPath));
+                Assert.Contains(logger.Messages, m => m.Contains("in place", StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                File.SetUnixFileMode(readOnlyDir, origDirMode);
+            }
+        }
+        else
+        {
+            await AcmeCertificateService.PersistAccountAsync(accountPath, updated, logger: logger);
+            Assert.Equal(updated, await File.ReadAllTextAsync(accountPath));
+        }
+    }
+
+    [Fact]
+    public async Task AtomicFileWriter_InPlaceFallback_WhenSystemRefusesMode_StillWritesAndWarnsNamingFile()
+    {
+        var targetPath = Path.Combine(_folder, "mount-no-mode-cert.pfx");
+        var original = new byte[] { 0x30, 0x82, 0x01, 0x01 };
+        var updated = new byte[] { 0x30, 0x82, 0x02, 0x02, 0x03 };
+        await File.WriteAllBytesAsync(targetPath, original);
+        var logger = new ListLogger();
+        var mountRefusalHResult = OperatingSystem.IsWindows() ? unchecked((int)0x80070011) : 18;
+        var modeAttempted = false;
+
+        await AtomicFileWriter.WriteAllBytesAsync(
+            targetPath,
+            updated,
+            writeAction: null,
+            unixMode: AcmeCertificateService.SensitiveFileMode,
+            logger: logger,
+            moveAction: (_, _) => throw new IOException("Invalid cross-device link", mountRefusalHResult),
+            retryDelayAsync: (_, _) => Task.CompletedTask,
+            setUnixModeAction: (_, _) =>
+            {
+                modeAttempted = true;
+                throw new IOException("Operation not supported on mount");
+            });
+
+        Assert.Equal(updated, await File.ReadAllBytesAsync(targetPath));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.True(modeAttempted);
+            Assert.Contains(
+                logger.Messages,
+                m => m.Contains(targetPath, StringComparison.Ordinal) &&
+                     m.Contains("mode", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    [Fact]
+    public async Task AtomicFileWriter_InPlaceFallback_WithoutAskedMode_LeavesExistingModeUnchanged()
+    {
+        var targetPath = Path.Combine(_folder, "mount-unspecified-mode.json");
+        await File.WriteAllTextAsync(targetPath, "{\"v\":1}");
+        var wideMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(targetPath, wideMode);
+
+        var logger = new ListLogger();
+        var mountRefusalHResult = OperatingSystem.IsWindows() ? unchecked((int)0x80070011) : 18;
+        var modeActionCalled = false;
+
+        await AtomicFileWriter.WriteAllBytesAsync(
+            targetPath,
+            Encoding.UTF8.GetBytes("{\"v\":2}"),
+            writeAction: null,
+            unixMode: null,
+            logger: logger,
+            moveAction: (_, _) => throw new IOException("Invalid cross-device link", mountRefusalHResult),
+            retryDelayAsync: (_, _) => Task.CompletedTask,
+            setUnixModeAction: (_, _) => modeActionCalled = true);
+
+        Assert.False(modeActionCalled);
+        Assert.Equal("{\"v\":2}", await File.ReadAllTextAsync(targetPath));
+        Assert.Single(logger.Messages);
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(wideMode, File.GetUnixFileMode(targetPath));
+    }
+
+    [Fact]
     public async Task AcmePersistCertificate_WritesAtomically_WithRestrictiveModeAndCleanupOnFailure()
     {
         var certPath = Path.Combine(_folder, "acme-cert.pfx");

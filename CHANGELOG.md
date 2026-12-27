@@ -9,6 +9,30 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 ## [Unreleased]
 
 ### Fixed (2026-12-27)
+- **Setup copies and encrypts the database with SQLite's online backup interface so committed WAL data is never lost.**
+  Moving the database to a new location and making the plain backup before
+  encryption now use `SqliteConnection.BackupDatabase` instead of copying files
+  after `PRAGMA wal_checkpoint(TRUNCATE)`. Even when another reader holds an
+  older WAL snapshot open, all committed rows are captured in a self-contained
+  file needing no `-wal`/`-shm` sidecars, and the plain backup keeps mode `0600`
+  from the moment it is created. Setup also keeps non-`/setup` routes blocked
+  until Step 6 finishes and holds a SQLite `BEGIN IMMEDIATE` write lock across
+  the backup and replacement so nothing can write unnoticed in between.
+- **Setup refuses to overwrite an existing database at a different destination.**
+  Choosing a destination that already holds a file (or a leftover `-wal`/`-shm`
+  sidecar) other than the database in use is now refused in Step 1 and again
+  right before copying, with a clear message naming the existing file and asking
+  you to choose another database filename or root folder. The copy itself never
+  overwrites an unrelated file; retrying Complete Setup after a failed save in
+  the same setup session still succeeds because the page remembers its own copy,
+  while a fresh session after a restart refuses the occupied path.
+- **In-place fallback writes now honor an asked-for Unix file mode.**
+  When `AtomicFileWriter` falls back to writing in place on an unwritable folder
+  or single-file mount, an asked-for mode (such as `0600` for ACME account and
+  certificate files) is applied before the new content is written. If the mount
+  refuses mode changes, the file is written anyway with a warning naming the
+  file so certificate renewal does not fail. Writes with no asked-for mode keep
+  the existing mode unchanged.
 - **Database encryption now works with SQLite3 Multiple Ciphers (SQLCipher 4 format).**
   Replaced the old `SQLitePCLRaw.bundle_e_sqlcipher` package and the conflicting
   plain SQLite bundle from `Microsoft.EntityFrameworkCore.Sqlite` with

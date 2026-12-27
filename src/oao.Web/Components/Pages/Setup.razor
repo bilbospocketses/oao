@@ -398,6 +398,8 @@
     private string? _pendingRestorePlainBackupPath;
     private string? _pendingRestoreTargetDbPath;
     private string? _pendingRestoreSaveError;
+    private string? _copiedDatabasePath;
+    private bool _ownsInteractiveSetup;
     private string? _preCheckError;
     private bool _loading;
 
@@ -460,6 +462,12 @@
 
     protected override async Task OnInitializedAsync()
     {
+        if (SettingsSvc.IsInteractiveSetupInProgress)
+        {
+            _error = "Setup is currently in progress in another session.";
+            return;
+        }
+
         if (await UserManager.Users.AnyAsync())
         {
             Nav.NavigateTo("/", forceLoad: true);
@@ -487,6 +495,32 @@
         // Trim whitespace
         _rootDir = _rootDir.Trim();
         _dbFileName = _dbFileName.Trim();
+
+        // Refuse a destination that already holds a file (or SQLite sidecar) that is not the active DB.
+        string targetDbPath;
+        try
+        {
+            targetDbPath = Path.GetFullPath(_databasePath);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Invalid database path '{_databasePath}': {ex.Message}";
+            return;
+        }
+
+        var currentDbPath = GetCurrentDatabasePath();
+        var isSameAsCurrent = currentDbPath is not null &&
+            SetupSettingsService.AreSameDatabasePath(currentDbPath, targetDbPath);
+
+        if (!isSameAsCurrent)
+        {
+            var occupiedPath = SetupSettingsService.FindOccupiedDestinationPath(targetDbPath);
+            if (occupiedPath is not null)
+            {
+                _error = SetupSettingsService.FormatOccupiedDestinationMessage(occupiedPath);
+                return;
+            }
+        }
 
         // Ensure root directory exists
         try
@@ -668,6 +702,14 @@
         if (_adminModel.Password != _adminModel.ConfirmPassword)
         { _error = "Passwords do not match."; return; }
 
+        if (!_ownsInteractiveSetup && !SettingsSvc.TryBeginInteractiveSetup())
+        {
+            _error = "Setup is already in progress in another session.";
+            return;
+        }
+
+        _ownsInteractiveSetup = true;
+
         var user = new AppUser
         {
             UserName = _adminModel.Username,
@@ -677,20 +719,34 @@
             CreatedAt = DateTimeOffset.UtcNow
         };
 
-        var result = await UserManager.CreateAsync(user, _adminModel.Password);
-        if (!result.Succeeded)
+        try
         {
-            _error = string.Join(" ", result.Errors.Select(e => e.Description));
-            return;
+            var result = await UserManager.CreateAsync(user, _adminModel.Password);
+            if (!result.Succeeded)
+            {
+                SettingsSvc.EndInteractiveSetup();
+                _ownsInteractiveSetup = false;
+                _error = string.Join(" ", result.Errors.Select(e => e.Description));
+                return;
+            }
+
+            await UserManager.AddToRoleAsync(user, "Admin");
+            _createdUser = user;
+
+            var (manualKey, qrDataUri) = await TotpService.GenerateSetupInfoAsync(user, "Open Audio Orchestrator");
+            _manualKey = manualKey;
+            _qrDataUri = qrDataUri;
+            _step = 6;
         }
-
-        await UserManager.AddToRoleAsync(user, "Admin");
-        _createdUser = user;
-
-        var (manualKey, qrDataUri) = await TotpService.GenerateSetupInfoAsync(user, "Open Audio Orchestrator");
-        _manualKey = manualKey;
-        _qrDataUri = qrDataUri;
-        _step = 6;
+        catch
+        {
+            if (_createdUser is null)
+            {
+                SettingsSvc.EndInteractiveSetup();
+                _ownsInteractiveSetup = false;
+            }
+            throw;
+        }
     }
 
     // --- Step 6: TOTP ---
@@ -709,6 +765,8 @@
             _loading = false;
             return;
         }
+
+        using var completionGate = await SettingsSvc.AcquireSetupCompletionGateAsync();
 
         // If a prior attempt encrypted the database, failed to save settings, and failed to move
         // the unencrypted copy back, move that copy back first before touching anything else so a
@@ -744,33 +802,36 @@
         _createdUser.MustSetupTotp = false;
         await UserManager.UpdateAsync(_createdUser);
 
-        // Move the database file to the user-specified path if different from the current location
+        // Move the database file to the user-specified path if different from the current location.
         var currentDbPath = GetCurrentDatabasePath();
         var targetDbPath = Path.GetFullPath(_databasePath);
-        if (currentDbPath is not null && !string.Equals(currentDbPath, targetDbPath, StringComparison.OrdinalIgnoreCase))
+        if (currentDbPath is not null && !SetupSettingsService.AreSameDatabasePath(currentDbPath, targetDbPath))
         {
+            var isOwnPriorCopy = _copiedDatabasePath is not null &&
+                SetupSettingsService.AreSameDatabasePath(_copiedDatabasePath, targetDbPath);
+
+            if (!isOwnPriorCopy)
+            {
+                var occupiedPath = SetupSettingsService.FindOccupiedDestinationPath(targetDbPath);
+                if (occupiedPath is not null)
+                {
+                    _error = SetupSettingsService.FormatOccupiedDestinationMessage(occupiedPath);
+                    _loading = false;
+                    return;
+                }
+            }
+
             try
             {
-                // Flush WAL data into the main DB file before copying,
-                // otherwise the copy may be missing recently committed data (e.g. the admin user).
-                using (var checkpoint = oao.Web.Data.SqliteDatabaseConfig.CreateConnectionForPath(currentDbPath, pooling: false))
+                await using (await SettingsSvc.AcquireDatabaseWriteLockAsync(currentDbPath))
                 {
-                    await checkpoint.OpenAsync();
-                    using var cmd = checkpoint.CreateCommand();
-                    cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
-                    await cmd.ExecuteNonQueryAsync();
+                    await SettingsSvc.CopyDatabaseToNewPathAsync(
+                        currentDbPath,
+                        targetDbPath,
+                        allowOverwriteOwnCopy: isOwnPriorCopy);
                 }
 
-                var targetDir = Path.GetDirectoryName(targetDbPath);
-                if (targetDir is not null && !Directory.Exists(targetDir))
-                    Directory.CreateDirectory(targetDir);
-                File.Copy(currentDbPath, targetDbPath, overwrite: true);
-
-                // WAL/SHM should be empty after TRUNCATE checkpoint, but copy if they exist
-                var walSrc = currentDbPath + "-wal";
-                var shmSrc = currentDbPath + "-shm";
-                if (File.Exists(walSrc)) File.Copy(walSrc, targetDbPath + "-wal", overwrite: true);
-                if (File.Exists(shmSrc)) File.Copy(shmSrc, targetDbPath + "-shm", overwrite: true);
+                _copiedDatabasePath = targetDbPath;
 
                 // Original files can't be deleted now (EF Core holds the lock).
                 // StartupTasks.CleanupOldDatabase() handles this on next restart.
@@ -793,8 +854,12 @@
         {
             try
             {
-                plainBackupPath = await SettingsSvc.CreatePlainDatabaseBackupAsync(targetDbPath);
-                await SettingsSvc.EncryptDatabaseAsync(targetDbPath, requestedKey, unlockedCopyPath: plainBackupPath);
+                await using (await SettingsSvc.AcquireDatabaseWriteLockAsync(targetDbPath))
+                {
+                    plainBackupPath = await SettingsSvc.CreatePlainDatabaseBackupAsync(targetDbPath);
+                    await SettingsSvc.EncryptDatabaseAsync(targetDbPath, requestedKey, unlockedCopyPath: plainBackupPath);
+                }
+
                 _databaseEncrypted = true;
             }
             catch (Exception ex)
@@ -873,6 +938,11 @@
 
         _step = 7;
         _loading = false;
+        if (_ownsInteractiveSetup)
+        {
+            SettingsSvc.EndInteractiveSetup();
+            _ownsInteractiveSetup = false;
+        }
 
         if (DownloadSvc.HasActiveDownloads)
         {
@@ -899,6 +969,12 @@
 
     public ValueTask DisposeAsync()
     {
+        if (_ownsInteractiveSetup)
+        {
+            SettingsSvc.EndInteractiveSetup();
+            _ownsInteractiveSetup = false;
+        }
+
         _disposeCts.Cancel();
         _disposeCts.Dispose();
         _downloadTimer?.Dispose();

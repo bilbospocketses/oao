@@ -50,7 +50,8 @@ internal static class AtomicFileWriter
         UnixFileMode? unixMode = null,
         ILogger? logger = null,
         Action<string, string>? moveAction = null,
-        Func<int, CancellationToken, Task>? retryDelayAsync = null)
+        Func<int, CancellationToken, Task>? retryDelayAsync = null,
+        Action<string, UnixFileMode>? setUnixModeAction = null)
     {
         var fullTargetPath = Path.GetFullPath(targetPath);
         var resolvedTargetPath = ResolveTargetPath(fullTargetPath);
@@ -88,7 +89,7 @@ internal static class AtomicFileWriter
         }
         catch (Exception ex) when (targetExisted && IsFolderRefusalOnCreate(ex))
         {
-            await WriteInPlaceFallbackAsync(resolvedTargetPath, bytes, writeAction, ex, logger, ct);
+            await WriteInPlaceFallbackAsync(resolvedTargetPath, bytes, writeAction, ex, unixMode, logger, ct, setUnixModeAction);
             return;
         }
 
@@ -138,7 +139,7 @@ internal static class AtomicFileWriter
             catch (Exception ex) when (targetExisted && IsFolderOrMountRefusalOnMove(ex))
             {
                 TryDeleteQuietly(tempPath);
-                await WriteInPlaceFallbackAsync(resolvedTargetPath, bytes, writeAction, ex, logger, ct);
+                await WriteInPlaceFallbackAsync(resolvedTargetPath, bytes, writeAction, ex, unixMode, logger, ct, setUnixModeAction);
                 return;
             }
         }
@@ -207,9 +208,27 @@ internal static class AtomicFileWriter
         byte[] bytes,
         Func<FileStream, byte[], CancellationToken, Task>? writeAction,
         Exception cause,
+        UnixFileMode? unixMode,
         ILogger? logger,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<string, UnixFileMode>? setUnixModeAction)
     {
+        if (unixMode.HasValue && !OperatingSystem.IsWindows())
+        {
+            try
+            {
+                (setUnixModeAction ?? File.SetUnixFileMode)(resolvedTargetPath, unixMode.Value);
+            }
+            catch (Exception modeEx) when (modeEx is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                logger?.LogWarning(
+                    modeEx,
+                    "Could not set Unix file mode {Mode} on {Path} before writing in place; writing file anyway.",
+                    unixMode.Value,
+                    resolvedTargetPath);
+            }
+        }
+
         await using (var fs = new FileStream(
             resolvedTargetPath,
             FileMode.Open,

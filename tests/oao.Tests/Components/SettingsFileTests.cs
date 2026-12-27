@@ -5,12 +5,14 @@ using Bunit;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using oao.Web;
 using oao.Web.Components.Pages;
 using oao.Web.Components.Pages.Admin;
 using oao.Web.Data;
@@ -28,7 +30,12 @@ public sealed class SettingsFileTests : IDisposable
 
     private readonly string _folder = Directory.CreateTempSubdirectory("oao-settings-").FullName;
 
-    public void Dispose() => Directory.Delete(_folder, recursive: true);
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        if (Directory.Exists(_folder))
+            Directory.Delete(_folder, recursive: true);
+    }
 
     [Fact]
     public async Task Setup_WritesTheDomainAndTheEmailAddressOnly()
@@ -498,6 +505,380 @@ public sealed class SettingsFileTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task SetupMoveDatabase_WithBusyWalReader_PreservesNewlyCommittedRowsWithoutSidecars()
+    {
+        WriteSettings(CurrentAcme);
+        var sourceDir = Path.Combine(_folder, "source-wal");
+        var targetDir = Path.Combine(_folder, "target-wal");
+        Directory.CreateDirectory(sourceDir);
+        var sourceDbPath = Path.Combine(sourceDir, "initial.db");
+        var targetDbPath = Path.Combine(targetDir, "moved.db");
+
+        await SeedRealSqliteDatabaseAsync(sourceDbPath, "initial-move-model");
+
+        await using var readerConn = SqliteDatabaseConfig.CreateConnectionForPath(sourceDbPath, pooling: false);
+        await readerConn.OpenAsync();
+        using (var walCmd = readerConn.CreateCommand())
+        {
+            walCmd.CommandText = "PRAGMA journal_mode = WAL;";
+            var mode = (string?)await walCmd.ExecuteScalarAsync();
+            Assert.Equal("wal", mode, ignoreCase: true);
+        }
+
+        using var readerTx = readerConn.BeginTransaction(deferred: true);
+        using (var readCmd = readerConn.CreateCommand())
+        {
+            readCmd.Transaction = readerTx;
+            readCmd.CommandText = "SELECT count(*) FROM ModelProfiles;";
+            Assert.Equal(1L, Convert.ToInt64(await readCmd.ExecuteScalarAsync()));
+        }
+
+        // Commit newer rows from another connection while the old reader snapshot is held open.
+        var writerOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(sourceDbPath, password: null, pooling: false))
+            .Options;
+        await using (var writerDb = new AppDbContext(writerOptions))
+        {
+            writerDb.ModelProfiles.Add(new ModelProfile
+            {
+                Name = "committed-wal-move-model",
+                CheckpointPath = Path.Combine(_folder, "Checkpoints", "committed-wal-move-model"),
+                ImageTag = PlatformDefaults.DefaultImageTag,
+                HostPort = 9015,
+                Status = ModelStatus.Created
+            });
+            await writerDb.SaveChangesAsync();
+        }
+
+        Assert.True(File.Exists(sourceDbPath + "-wal"));
+
+        var (context, page) = await CreateSetupAtStep6Async(
+            sourceDbPath,
+            databaseKey: "",
+            targetDbPath: targetDbPath);
+        await using (context)
+        {
+            await page.Find("button").ClickAsync();
+            Assert.Contains("Setup Complete", page.Markup);
+        }
+
+        readerTx.Dispose();
+        await readerConn.CloseAsync();
+        SqliteConnection.ClearAllPools();
+
+        // Simulate StartupTasks.CleanupOldDatabase removing the old database and its sidecars on restart.
+        foreach (var oldFile in new[] { sourceDbPath, sourceDbPath + "-wal", sourceDbPath + "-shm" })
+        {
+            if (File.Exists(oldFile))
+                File.Delete(oldFile);
+        }
+
+        Assert.True(File.Exists(targetDbPath));
+        Assert.False(File.Exists(targetDbPath + "-wal"), "SQLite backup copy must not need a -wal sidecar.");
+        Assert.False(File.Exists(targetDbPath + "-shm"), "SQLite backup copy must not need a -shm sidecar.");
+
+        var reopenedOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(targetDbPath, password: null, pooling: false))
+            .Options;
+        await using var reopened = new AppDbContext(reopenedOptions);
+        var names = await reopened.ModelProfiles.Select(p => p.Name).OrderBy(n => n).ToListAsync();
+        Assert.Equal(["committed-wal-move-model", "initial-move-model"], names);
+    }
+
+    [Fact]
+    public async Task SetupMoveAndEncryptDatabase_WithBusyWalReader_PreservesNewlyCommittedRows()
+    {
+        WriteSettings(CurrentAcme);
+        var sourceDir = Path.Combine(_folder, "source-wal-move-enc");
+        var targetDir = Path.Combine(_folder, "target-wal-move-enc");
+        Directory.CreateDirectory(sourceDir);
+        var sourceDbPath = Path.Combine(sourceDir, "initial.db");
+        var targetDbPath = Path.Combine(targetDir, "moved-encrypted.db");
+
+        await SeedRealSqliteDatabaseAsync(sourceDbPath, "initial-move-enc-model");
+
+        await using var readerConn = SqliteDatabaseConfig.CreateConnectionForPath(sourceDbPath, pooling: false);
+        await readerConn.OpenAsync();
+        using (var walCmd = readerConn.CreateCommand())
+        {
+            walCmd.CommandText = "PRAGMA journal_mode = WAL;";
+            var mode = (string?)await walCmd.ExecuteScalarAsync();
+            Assert.Equal("wal", mode, ignoreCase: true);
+        }
+
+        using var readerTx = readerConn.BeginTransaction(deferred: true);
+        using (var readCmd = readerConn.CreateCommand())
+        {
+            readCmd.Transaction = readerTx;
+            readCmd.CommandText = "SELECT count(*) FROM ModelProfiles;";
+            Assert.Equal(1L, Convert.ToInt64(await readCmd.ExecuteScalarAsync()));
+        }
+
+        var writerOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(sourceDbPath, password: null, pooling: false))
+            .Options;
+        await using (var writerDb = new AppDbContext(writerOptions))
+        {
+            writerDb.ModelProfiles.Add(new ModelProfile
+            {
+                Name = "committed-wal-move-enc-model",
+                CheckpointPath = Path.Combine(_folder, "Checkpoints", "committed-wal-move-enc-model"),
+                ImageTag = PlatformDefaults.DefaultImageTag,
+                HostPort = 9016,
+                Status = ModelStatus.Created
+            });
+            await writerDb.SaveChangesAsync();
+        }
+
+        var key = SetupSettingsService.GenerateDatabaseKey();
+        var (context, page) = await CreateSetupAtStep6Async(
+            sourceDbPath,
+            databaseKey: key,
+            targetDbPath: targetDbPath);
+        await using (context)
+        {
+            await page.Find("button").ClickAsync();
+            Assert.Contains("Setup Complete", page.Markup);
+            Assert.Contains("Enabled (SQLCipher)", page.Markup);
+        }
+
+        readerTx.Dispose();
+        await readerConn.CloseAsync();
+        SqliteConnection.ClearAllPools();
+
+        Assert.False(SqliteDatabaseConfig.HasPlainSqliteHeader(targetDbPath));
+        Assert.False(File.Exists(targetDbPath + "-wal"));
+        Assert.False(File.Exists(targetDbPath + "-shm"));
+        Assert.False(File.Exists(targetDbPath + ".unencrypted-copy"));
+
+        var reopenedOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(targetDbPath, key, pooling: false))
+            .Options;
+        await using var reopened = new AppDbContext(reopenedOptions);
+        var names = await reopened.ModelProfiles.Select(p => p.Name).OrderBy(n => n).ToListAsync();
+        Assert.Equal(["committed-wal-move-enc-model", "initial-move-enc-model"], names);
+    }
+
+    [Fact]
+    public async Task SetupStep1_OccupiedDestinationFile_RefusesAndPreservesBytes()
+    {
+        var currentDir = Path.Combine(_folder, "current-step1");
+        var occupiedDir = Path.Combine(_folder, "occupied-step1");
+        Directory.CreateDirectory(currentDir);
+        Directory.CreateDirectory(occupiedDir);
+        var currentDbPath = Path.Combine(currentDir, "oao.db");
+        var occupiedDbPath = Path.Combine(occupiedDir, "existing.db");
+        var existingBytes = Encoding.UTF8.GetBytes("precious-existing-database-bytes-0123456789");
+        await File.WriteAllBytesAsync(occupiedDbPath, existingBytes);
+
+        var (context, page) = CreateSetupAtStep1(currentDbPath);
+        await using (context)
+        {
+            page.Find("#setup-root-dir").Change(occupiedDir);
+            page.Find("#setup-db-filename").Change("existing.db");
+            await page.Find("button").ClickAsync();
+
+            Assert.Contains("Step 1 of 7", page.Markup);
+            Assert.Contains(occupiedDbPath, page.Markup, StringComparison.Ordinal);
+            Assert.Contains("choose another", page.Markup, StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(Path.Combine(occupiedDir, "Checkpoints")));
+            Assert.Equal(existingBytes, await File.ReadAllBytesAsync(occupiedDbPath));
+        }
+    }
+
+    [Theory]
+    [InlineData("-wal")]
+    [InlineData("-shm")]
+    public async Task SetupStep1_OrphanSidecarFile_RefusesAndPreservesBytes(string suffix)
+    {
+        var currentDir = Path.Combine(_folder, "current-sidecar-" + suffix.TrimStart('-'));
+        var occupiedDir = Path.Combine(_folder, "occupied-sidecar-" + suffix.TrimStart('-'));
+        Directory.CreateDirectory(currentDir);
+        Directory.CreateDirectory(occupiedDir);
+        var currentDbPath = Path.Combine(currentDir, "oao.db");
+        var targetDbPath = Path.Combine(occupiedDir, "existing.db");
+        var sidecarPath = targetDbPath + suffix;
+        var sidecarBytes = Encoding.UTF8.GetBytes("orphan-sidecar-bytes-" + suffix);
+        await File.WriteAllBytesAsync(sidecarPath, sidecarBytes);
+
+        var (context, page) = CreateSetupAtStep1(currentDbPath);
+        await using (context)
+        {
+            page.Find("#setup-root-dir").Change(occupiedDir);
+            page.Find("#setup-db-filename").Change("existing.db");
+            await page.Find("button").ClickAsync();
+
+            Assert.Contains("Step 1 of 7", page.Markup);
+            Assert.Contains(sidecarPath, page.Markup, StringComparison.Ordinal);
+            Assert.Contains("choose another", page.Markup, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(sidecarBytes, await File.ReadAllBytesAsync(sidecarPath));
+            Assert.False(File.Exists(targetDbPath));
+        }
+    }
+
+    [Fact]
+    public async Task SetupStep6_OccupiedDestinationBeforeCopy_RefusesAndPreservesBytes()
+    {
+        WriteSettings(CurrentAcme);
+        var sourceDir = Path.Combine(_folder, "source-step6-occ");
+        var occupiedDir = Path.Combine(_folder, "occupied-step6-occ");
+        Directory.CreateDirectory(sourceDir);
+        Directory.CreateDirectory(occupiedDir);
+        var sourceDbPath = Path.Combine(sourceDir, "oao.db");
+        var occupiedDbPath = Path.Combine(occupiedDir, "other.db");
+        await SeedRealSqliteDatabaseAsync(sourceDbPath, "source-model");
+        var existingBytes = Encoding.UTF8.GetBytes("do-not-overwrite-existing-target-db-bytes");
+        await File.WriteAllBytesAsync(occupiedDbPath, existingBytes);
+
+        var (context, page) = await CreateSetupAtStep6Async(
+            sourceDbPath,
+            databaseKey: "",
+            targetDbPath: occupiedDbPath);
+        await using (context)
+        {
+            await page.Find("button").ClickAsync();
+
+            Assert.DoesNotContain("Setup Complete", page.Markup);
+            Assert.Contains(occupiedDbPath, page.Markup, StringComparison.Ordinal);
+            Assert.Contains("choose another", page.Markup, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(existingBytes, await File.ReadAllBytesAsync(occupiedDbPath));
+        }
+    }
+
+    [Theory]
+    [InlineData("-wal")]
+    [InlineData("-shm")]
+    public async Task SetupStep6_OrphanSidecarBeforeCopy_RefusesAndPreservesBytes(string suffix)
+    {
+        WriteSettings(CurrentAcme);
+        var sourceDir = Path.Combine(_folder, "source-step6-sc-" + suffix.TrimStart('-'));
+        var occupiedDir = Path.Combine(_folder, "occupied-step6-sc-" + suffix.TrimStart('-'));
+        Directory.CreateDirectory(sourceDir);
+        Directory.CreateDirectory(occupiedDir);
+        var sourceDbPath = Path.Combine(sourceDir, "oao.db");
+        var targetDbPath = Path.Combine(occupiedDir, "other.db");
+        var sidecarPath = targetDbPath + suffix;
+        await SeedRealSqliteDatabaseAsync(sourceDbPath, "source-model");
+        var sidecarBytes = Encoding.UTF8.GetBytes("do-not-touch-sidecar-" + suffix);
+        await File.WriteAllBytesAsync(sidecarPath, sidecarBytes);
+
+        var (context, page) = await CreateSetupAtStep6Async(
+            sourceDbPath,
+            databaseKey: "",
+            targetDbPath: targetDbPath);
+        await using (context)
+        {
+            await page.Find("button").ClickAsync();
+
+            Assert.DoesNotContain("Setup Complete", page.Markup);
+            Assert.Contains(sidecarPath, page.Markup, StringComparison.Ordinal);
+            Assert.Equal(sidecarBytes, await File.ReadAllBytesAsync(sidecarPath));
+            Assert.False(File.Exists(targetDbPath));
+        }
+    }
+
+    [Fact]
+    public async Task SetupMoveDatabase_SecondPressAfterFailedSave_Succeeds_WhileFreshInstanceRefuses()
+    {
+        WriteSettings(CurrentAcme);
+        var sourceDir = Path.Combine(_folder, "source-retry-move");
+        var targetDir = Path.Combine(_folder, "target-retry-move");
+        Directory.CreateDirectory(sourceDir);
+        var sourceDbPath = Path.Combine(sourceDir, "oao.db");
+        var targetDbPath = Path.Combine(targetDir, "relocated.db");
+        await SeedRealSqliteDatabaseAsync(sourceDbPath, "retry-move-model");
+
+        var saveAttempts = 0;
+        var service = new SaveFailingOnceSetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            new EphemeralDataProtectionProvider(),
+            onSave: () =>
+            {
+                saveAttempts++;
+                if (saveAttempts == 1)
+                    throw new IOException("Simulated settings save failure after move");
+            });
+
+        var (context, page) = await CreateSetupAtStep6Async(
+            sourceDbPath,
+            databaseKey: "",
+            settingsService: service,
+            targetDbPath: targetDbPath);
+        await using (context)
+        {
+            // First press: copies to targetDbPath, then SaveSettingsAsync fails.
+            await page.Find("button").ClickAsync();
+
+            Assert.DoesNotContain("Setup Complete", page.Markup);
+            Assert.Contains("Failed to save settings", page.Markup);
+            Assert.True(File.Exists(targetDbPath));
+
+            // A fresh Setup instance (simulating a restart in between) must refuse the now-occupied target.
+            var (freshContext, freshPage) = CreateSetupAtStep1(sourceDbPath);
+            await using (freshContext)
+            {
+                freshPage.Find("#setup-root-dir").Change(targetDir);
+                freshPage.Find("#setup-db-filename").Change("relocated.db");
+                await freshPage.Find("button").ClickAsync();
+
+                Assert.Contains("Step 1 of 7", freshPage.Markup);
+                Assert.Contains(targetDbPath, freshPage.Markup, StringComparison.Ordinal);
+            }
+
+            // Second press on the SAME setup instance succeeds because it remembers its own copy.
+            await page.Find("button").ClickAsync();
+
+            Assert.Contains("Setup Complete", page.Markup);
+            Assert.Equal($"Data Source={Path.GetFullPath(targetDbPath)}", (string?)ReadSettings()["ConnectionStrings"]!["Default"]);
+        }
+
+        SqliteConnection.ClearAllPools();
+        var reopenedOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(targetDbPath, password: null, pooling: false))
+            .Options;
+        await using var reopened = new AppDbContext(reopenedOptions);
+        var profile = await reopened.ModelProfiles.SingleAsync();
+        Assert.Equal("retry-move-model", profile.Name);
+    }
+
+    [Fact]
+    public async Task SetupMoveDatabase_OrdinaryMove_CopiesDatabaseWithoutSidecars()
+    {
+        WriteSettings(CurrentAcme);
+        var sourceDir = Path.Combine(_folder, "source-ordinary-move");
+        var targetDir = Path.Combine(_folder, "target-ordinary-move");
+        Directory.CreateDirectory(sourceDir);
+        var sourceDbPath = Path.Combine(sourceDir, "oao.db");
+        var targetDbPath = Path.Combine(targetDir, "moved-ordinary.db");
+        await SeedRealSqliteDatabaseAsync(sourceDbPath, "ordinary-move-model");
+
+        var (context, page) = await CreateSetupAtStep6Async(
+            sourceDbPath,
+            databaseKey: "",
+            targetDbPath: targetDbPath);
+        await using (context)
+        {
+            await page.Find("button").ClickAsync();
+
+            Assert.Contains("Setup Complete", page.Markup);
+            Assert.Equal($"Data Source={Path.GetFullPath(targetDbPath)}", (string?)ReadSettings()["ConnectionStrings"]!["Default"]);
+        }
+
+        SqliteConnection.ClearAllPools();
+        Assert.True(File.Exists(targetDbPath));
+        Assert.False(File.Exists(targetDbPath + "-wal"));
+        Assert.False(File.Exists(targetDbPath + "-shm"));
+
+        var reopenedOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(targetDbPath, password: null, pooling: false))
+            .Options;
+        await using var reopened = new AppDbContext(reopenedOptions);
+        var profile = await reopened.ModelProfiles.SingleAsync();
+        Assert.Equal("ordinary-move-model", profile.Name);
+    }
+
     private async Task<(BunitContext Context, IRenderedComponent<Setup> Page)> CreateSetupAtStep6Async(
         string dbPath,
         string databaseKey,
@@ -506,7 +887,8 @@ public sealed class SettingsFileTests : IDisposable
         int portStart = 9001,
         int portEnd = 9099,
         string domain = "",
-        string email = "")
+        string email = "",
+        string? targetDbPath = null)
     {
         var context = new BunitContext();
         var services = context.Services;
@@ -542,9 +924,10 @@ public sealed class SettingsFileTests : IDisposable
         var createResult = await userManager.CreateAsync(admin, "Str0ng!Pass#1");
         Assert.True(createResult.Succeeded);
 
+        var chosenTargetPath = targetDbPath ?? dbPath;
         var page = context.Render<Setup>();
-        SetPrivateField(page.Instance, "_rootDir", Path.GetDirectoryName(dbPath)!);
-        SetPrivateField(page.Instance, "_dbFileName", Path.GetFileName(dbPath));
+        SetPrivateField(page.Instance, "_rootDir", Path.GetDirectoryName(chosenTargetPath)!);
+        SetPrivateField(page.Instance, "_dbFileName", Path.GetFileName(chosenTargetPath));
         SetPrivateField(page.Instance, "_portStart", portStart);
         SetPrivateField(page.Instance, "_portEnd", portEnd);
         SetPrivateField(page.Instance, "_domain", domain);
@@ -556,6 +939,81 @@ public sealed class SettingsFileTests : IDisposable
         page.Render();
 
         return (context, page);
+    }
+
+    private (BunitContext Context, IRenderedComponent<Setup> Page) CreateSetupAtStep1(string currentDbPath)
+    {
+        var context = new BunitContext();
+        var services = context.Services;
+        var inMemoryDbName = Guid.NewGuid().ToString();
+        services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(inMemoryDbName));
+        services.AddIdentityCore<AppUser>().AddRoles<IdentityRole>().AddEntityFrameworkStores<AppDbContext>();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Default"] = $"Data Source={currentDbPath}"
+            })
+            .Build());
+        services.AddSingleton(CreateEnvironment());
+        services.AddSingleton(new Mock<ITotpService>().Object);
+        services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+        services.AddSingleton<SetupDownloadService>();
+        services.AddSingleton<SetupSettingsService>();
+
+        var page = context.Render<Setup>();
+        return (context, page);
+    }
+
+    private async Task SeedRealSqliteDatabaseAsync(string dbPath, string modelName)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, password: null, pooling: false))
+            .Options;
+
+        await using var db = new AppDbContext(options);
+        await db.Database.MigrateAsync();
+        db.ModelProfiles.Add(new ModelProfile
+        {
+            Name = modelName,
+            CheckpointPath = Path.Combine(_folder, "Checkpoints", modelName),
+            ImageTag = PlatformDefaults.DefaultImageTag,
+            HostPort = 9001,
+            Status = ModelStatus.Created
+        });
+        await db.SaveChangesAsync();
+        SqliteConnection.ClearAllPools();
+    }
+
+    private sealed class SaveFailingOnceSetupSettingsService : SetupSettingsService
+    {
+        private readonly Action _onSave;
+
+        public SaveFailingOnceSetupSettingsService(
+            IWebHostEnvironment env,
+            ILogger<SetupSettingsService> logger,
+            IDataProtectionProvider dataProtection,
+            Action onSave)
+            : base(env, logger, dataProtection)
+        {
+            _onSave = onSave;
+        }
+
+        public override Task SaveSettingsAsync(
+            string databasePath,
+            string checkpointsDir,
+            string referencesDir,
+            string outputDir,
+            int portStart,
+            int portEnd,
+            string? domain,
+            string? email,
+            string? databaseKey = null)
+        {
+            _onSave();
+            return base.SaveSettingsAsync(
+                databasePath, checkpointsDir, referencesDir, outputDir,
+                portStart, portEnd, domain, email, databaseKey);
+        }
     }
 
     private sealed class FaultInjectingSetupSettingsService : SetupSettingsService
@@ -584,10 +1042,19 @@ public sealed class SettingsFileTests : IDisposable
             _onRestorePlainBackup = onRestorePlainBackup;
         }
 
+        public override Task<IAsyncDisposable> AcquireDatabaseWriteLockAsync(string dbPath, CancellationToken ct = default) =>
+            Task.FromResult<IAsyncDisposable>(NoOpAsyncDisposable.Instance);
+
         public override Task<string> CreatePlainDatabaseBackupAsync(string dbPath)
         {
             _onCreatePlainBackup?.Invoke();
-            return base.CreatePlainDatabaseBackupAsync(dbPath);
+            if (!File.Exists(dbPath))
+                throw new FileNotFoundException($"Database file not found at '{dbPath}'.", dbPath);
+            var backupPath = dbPath + ".unencrypted-copy";
+            File.Copy(dbPath, backupPath, overwrite: true);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(backupPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            return Task.FromResult(backupPath);
         }
 
         public override Task RestorePlainDatabaseBackupAsync(string dbPath, string backupPath)
@@ -653,6 +1120,20 @@ public sealed class SettingsFileTests : IDisposable
             _settingsPath = settingsPath;
         }
 
+        public override Task<IAsyncDisposable> AcquireDatabaseWriteLockAsync(string dbPath, CancellationToken ct = default) =>
+            Task.FromResult<IAsyncDisposable>(NoOpAsyncDisposable.Instance);
+
+        public override Task<string> CreatePlainDatabaseBackupAsync(string dbPath)
+        {
+            if (!File.Exists(dbPath))
+                throw new FileNotFoundException($"Database file not found at '{dbPath}'.", dbPath);
+            var backupPath = dbPath + ".unencrypted-copy";
+            File.Copy(dbPath, backupPath, overwrite: true);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(backupPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            return Task.FromResult(backupPath);
+        }
+
         public override Task EncryptDatabaseAsync(string dbPath, string key, string? unlockedCopyPath = null)
         {
             // Verify key has not yet been written to appsettings.json when encryption starts
@@ -678,6 +1159,12 @@ public sealed class SettingsFileTests : IDisposable
                 databasePath, checkpointsDir, referencesDir, outputDir,
                 portStart, portEnd, domain, email, databaseKey);
         }
+    }
+
+    private sealed class NoOpAsyncDisposable : IAsyncDisposable
+    {
+        public static readonly NoOpAsyncDisposable Instance = new();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static void SetPrivateField(object target, string fieldName, object? value)

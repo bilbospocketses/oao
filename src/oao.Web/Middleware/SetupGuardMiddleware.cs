@@ -1,4 +1,5 @@
 using oao.Web.Data;
+using oao.Web.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace oao.Web.Middleware;
@@ -27,6 +28,22 @@ public class SetupGuardMiddleware
         if (isStaticResource)
         {
             await _next(context);
+            return;
+        }
+
+        // While interactive setup is actively completing (between Step 5 admin creation
+        // and Step 6 database copy/encryption/save), keep all non-/setup routes blocked
+        // so no login or authenticated endpoint can write to the live database.
+        var setupSettings = context.RequestServices.GetService<SetupSettingsService>();
+        if (setupSettings?.IsInteractiveSetupInProgress == true)
+        {
+            if (isSetupPath)
+            {
+                await _next(context);
+                return;
+            }
+
+            context.Response.Redirect("/setup");
             return;
         }
 

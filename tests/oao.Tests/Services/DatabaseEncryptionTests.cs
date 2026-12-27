@@ -249,6 +249,213 @@ public sealed class DatabaseEncryptionTests : IDisposable
     }
 
     [Fact]
+    public async Task EncryptDatabase_WithBusyWalReader_PreservesNewlyCommittedRows()
+    {
+        var dbPath = Path.Combine(_folder, "wal-busy-encrypt.db");
+        await SeedRealAppDatabaseAsync(dbPath);
+
+        // Put the database into WAL mode and hold an older read snapshot open so
+        // PRAGMA wal_checkpoint(TRUNCATE) returns busy=1.
+        await using var readerConn = SqliteDatabaseConfig.CreateConnectionForPath(dbPath, pooling: false);
+        await readerConn.OpenAsync();
+        using (var walCmd = readerConn.CreateCommand())
+        {
+            walCmd.CommandText = "PRAGMA journal_mode = WAL;";
+            var mode = (string?)await walCmd.ExecuteScalarAsync();
+            Assert.Equal("wal", mode, ignoreCase: true);
+        }
+
+        using var readerTx = readerConn.BeginTransaction(deferred: true);
+        using (var readCmd = readerConn.CreateCommand())
+        {
+            readCmd.Transaction = readerTx;
+            readCmd.CommandText = "SELECT count(*) FROM ModelProfiles;";
+            Assert.Equal(1L, Convert.ToInt64(await readCmd.ExecuteScalarAsync()));
+        }
+
+        // Commit newer rows from another connection while the reader holds its old snapshot.
+        var writerOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, password: null, pooling: false))
+            .Options;
+        await using (var writerDb = new AppDbContext(writerOptions))
+        {
+            writerDb.ModelProfiles.Add(new ModelProfile
+            {
+                Name = "committed-wal-model",
+                CheckpointPath = Path.Combine(_folder, "Checkpoints", "committed-wal-model"),
+                ImageTag = PlatformDefaults.DefaultImageTag,
+                HostPort = 9010,
+                Status = ModelStatus.Created
+            });
+            writerDb.Users.Add(new AppUser
+            {
+                UserName = "wal-admin",
+                NormalizedUserName = "WAL-ADMIN",
+                DisplayName = "WAL Admin",
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+            await writerDb.SaveChangesAsync();
+        }
+
+        Assert.True(File.Exists(dbPath + "-wal"), "Expected uncommitted-to-main WAL frames while reader snapshot is open.");
+
+        var key = SetupSettingsService.GenerateDatabaseKey();
+        var service = CreateSettingsService();
+        var plainBackupPath = await service.CreatePlainDatabaseBackupAsync(dbPath);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                File.GetUnixFileMode(plainBackupPath));
+        }
+
+        await service.EncryptDatabaseAsync(dbPath, key, unlockedCopyPath: plainBackupPath);
+        await service.DeletePlainDatabaseBackupAsync(plainBackupPath);
+
+        readerTx.Dispose();
+        await readerConn.CloseAsync();
+        SqliteConnection.ClearAllPools();
+
+        Assert.False(SqliteDatabaseConfig.HasPlainSqliteHeader(dbPath));
+
+        var reopenedOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, key, pooling: false))
+            .Options;
+        await using var reopened = new AppDbContext(reopenedOptions);
+
+        var profileNames = await reopened.ModelProfiles.Select(p => p.Name).OrderBy(n => n).ToListAsync();
+        Assert.Equal(["committed-wal-model", "fixture-model"], profileNames);
+
+        var userNames = await reopened.Users.Select(u => u.UserName).OrderBy(n => n).ToListAsync();
+        Assert.Equal(["seed-admin", "wal-admin"], userNames);
+    }
+
+    [Fact]
+    public async Task EncryptDatabase_DirectCallWithBusyWalReader_PreservesNewlyCommittedRows()
+    {
+        var dbPath = Path.Combine(_folder, "wal-busy-direct-encrypt.db");
+        await SeedRealAppDatabaseAsync(dbPath);
+
+        await using var readerConn = SqliteDatabaseConfig.CreateConnectionForPath(dbPath, pooling: false);
+        await readerConn.OpenAsync();
+        using (var walCmd = readerConn.CreateCommand())
+        {
+            walCmd.CommandText = "PRAGMA journal_mode = WAL;";
+            var mode = (string?)await walCmd.ExecuteScalarAsync();
+            Assert.Equal("wal", mode, ignoreCase: true);
+        }
+
+        using var readerTx = readerConn.BeginTransaction(deferred: true);
+        using (var readCmd = readerConn.CreateCommand())
+        {
+            readCmd.Transaction = readerTx;
+            readCmd.CommandText = "SELECT count(*) FROM ModelProfiles;";
+            Assert.Equal(1L, Convert.ToInt64(await readCmd.ExecuteScalarAsync()));
+        }
+
+        var writerOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, password: null, pooling: false))
+            .Options;
+        await using (var writerDb = new AppDbContext(writerOptions))
+        {
+            writerDb.ModelProfiles.Add(new ModelProfile
+            {
+                Name = "committed-direct-wal-model",
+                CheckpointPath = Path.Combine(_folder, "Checkpoints", "committed-direct-wal-model"),
+                ImageTag = PlatformDefaults.DefaultImageTag,
+                HostPort = 9011,
+                Status = ModelStatus.Created
+            });
+            await writerDb.SaveChangesAsync();
+        }
+
+        var key = SetupSettingsService.GenerateDatabaseKey();
+        var service = CreateSettingsService();
+        await service.EncryptDatabaseAsync(dbPath, key);
+
+        readerTx.Dispose();
+        await readerConn.CloseAsync();
+        SqliteConnection.ClearAllPools();
+
+        Assert.False(SqliteDatabaseConfig.HasPlainSqliteHeader(dbPath));
+
+        var reopenedOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, key, pooling: false))
+            .Options;
+        await using var reopened = new AppDbContext(reopenedOptions);
+
+        var profileNames = await reopened.ModelProfiles.Select(p => p.Name).OrderBy(n => n).ToListAsync();
+        Assert.Equal(["committed-direct-wal-model", "fixture-model"], profileNames);
+    }
+
+    [Fact]
+    public async Task DatabaseWriteLock_BlocksConcurrentWritersWhilePermittingWalReadersAndBackup()
+    {
+        var dbPath = Path.Combine(_folder, "wal-write-lock.db");
+        await SeedRealAppDatabaseAsync(dbPath);
+
+        await using var readerConn = SqliteDatabaseConfig.CreateConnectionForPath(dbPath, pooling: false);
+        await readerConn.OpenAsync();
+        using (var walCmd = readerConn.CreateCommand())
+        {
+            walCmd.CommandText = "PRAGMA journal_mode = WAL;";
+            await walCmd.ExecuteScalarAsync();
+        }
+
+        using var readerTx = readerConn.BeginTransaction(deferred: true);
+        using (var readCmd = readerConn.CreateCommand())
+        {
+            readCmd.Transaction = readerTx;
+            readCmd.CommandText = "SELECT count(*) FROM ModelProfiles;";
+            Assert.Equal(1L, Convert.ToInt64(await readCmd.ExecuteScalarAsync()));
+        }
+
+        var service = CreateSettingsService();
+        await using (await service.AcquireDatabaseWriteLockAsync(dbPath))
+        {
+            // Backup succeeds even while the write lock and WAL reader are both active.
+            var backupPath = await service.CreatePlainDatabaseBackupAsync(dbPath);
+            Assert.True(File.Exists(backupPath));
+            await service.DeletePlainDatabaseBackupAsync(backupPath);
+
+            // A concurrent writer on another connection cannot start a write transaction while locked.
+            await using var competingWriter = SqliteDatabaseConfig.CreateConnectionForPath(dbPath, pooling: false);
+            await competingWriter.OpenAsync();
+            var rc = SQLitePCL.raw.sqlite3_exec(competingWriter.Handle!, "BEGIN IMMEDIATE;");
+            Assert.Equal(SQLitePCL.raw.SQLITE_BUSY, rc);
+        }
+    }
+
+    [Fact]
+    public async Task CopyDatabaseToNewPath_RefusesOccupiedTargetAndOrphanSidecar_WithoutModifyingBytes()
+    {
+        var sourcePath = Path.Combine(_folder, "copy-src.db");
+        await SeedRealAppDatabaseAsync(sourcePath);
+
+        var occupiedTarget = Path.Combine(_folder, "copy-occupied.db");
+        var occupiedBytes = System.Text.Encoding.UTF8.GetBytes("existing-db-must-stay-untouched");
+        await File.WriteAllBytesAsync(occupiedTarget, occupiedBytes);
+
+        var service = CreateSettingsService();
+        var ex = await Assert.ThrowsAsync<IOException>(
+            () => service.CopyDatabaseToNewPathAsync(sourcePath, occupiedTarget, allowOverwriteOwnCopy: false));
+        Assert.Contains(occupiedTarget, ex.Message, StringComparison.Ordinal);
+        Assert.Equal(occupiedBytes, await File.ReadAllBytesAsync(occupiedTarget));
+
+        var orphanBase = Path.Combine(_folder, "copy-orphan-sidecar.db");
+        var orphanWal = orphanBase + "-wal";
+        var walBytes = System.Text.Encoding.UTF8.GetBytes("orphan-wal-bytes");
+        await File.WriteAllBytesAsync(orphanWal, walBytes);
+
+        var walEx = await Assert.ThrowsAsync<IOException>(
+            () => service.CopyDatabaseToNewPathAsync(sourcePath, orphanBase, allowOverwriteOwnCopy: false));
+        Assert.Contains(orphanWal, walEx.Message, StringComparison.Ordinal);
+        Assert.Equal(walBytes, await File.ReadAllBytesAsync(orphanWal));
+        Assert.False(File.Exists(orphanBase));
+    }
+
+    [Fact]
     public async Task EfCoreMigrationOnEncryptedDatabase_WithoutOrWithWrongKey_TranslatesToClearFailure()
     {
         var dbPath = Path.Combine(_folder, "ef-migrate-locked.db");
