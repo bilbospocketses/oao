@@ -9,3 +9,11 @@ https://huggingface.co/fishaudio/s2-pro/blob/main/LICENSE.md
 
 The Fish Audio S2 Pro models are for non-commercial research use only.
 Commercial use requires a separate license from Fish Audio.
+
+---
+
+This product includes SQLite3 Multiple Ciphers (via SQLite3MC.PCLRaw.bundle),
+Copyright (c) 2019-2026 Ulrich Telle, licensed under the MIT License.
+The complete MIT license text is included in
+THIRD-PARTY-LICENSES/SQLite3MultipleCiphers-MIT.txt (and shipped alongside
+published release files).

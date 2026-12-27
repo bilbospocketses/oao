@@ -9,6 +9,25 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 ## [Unreleased]
 
 ### Fixed (2026-12-27)
+- **Database encryption now works with SQLite3 Multiple Ciphers (SQLCipher 4 format).**
+  Replaced the old `SQLitePCLRaw.bundle_e_sqlcipher` package and the conflicting
+  plain SQLite bundle from `Microsoft.EntityFrameworkCore.Sqlite` with
+  `Microsoft.EntityFrameworkCore.Sqlite.Core` and `SQLite3MC.PCLRaw.bundle`
+  `2.8.0` (holding SQLite `3.54.1`), leaving exactly one SQLite provider in the
+  build. Every connection the app opens (EF Core, migrations, backup
+  checkpoints, setup copy, and encryption) now shares one SQLCipher 4 format
+  configuration (`cipher=sqlcipher&legacy=4`), so existing SQLCipher 4
+  databases keep opening, unencrypted databases without a key keep working as
+  before, and opening an encrypted database with a missing or wrong key fails
+  with a clear error message. Included the SQLite3 Multiple Ciphers MIT license
+  in `THIRD-PARTY-LICENSES/SQLite3MultipleCiphers-MIT.txt` (shipped in build
+  and publish outputs) and `NOTICE`.
+- **Setup no longer overwrites an unencrypted backup left by a failed rollback.**
+  When encryption succeeds, saving settings fails, and moving the unencrypted
+  copy back also fails, pressing Complete Setup again now moves that plain copy
+  back first (and stops with the same message if restoring fails again) instead
+  of copying the encrypted database over it. Unrelated leftover copies from a
+  setup that broke off elsewhere are not moved over a newer database.
 - **Settings and ACME files are written safely via atomic replacement.**
   `appsettings.json` (in Setup and Admin Settings), `acme-account.json`, and
   `acme-cert.pfx` are now written to a unique temporary file in the same

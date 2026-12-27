@@ -395,6 +395,9 @@
     private string? _encryptionWarning;
     private string? _plainBackupWarning;
     private bool _databaseEncrypted;
+    private string? _pendingRestorePlainBackupPath;
+    private string? _pendingRestoreTargetDbPath;
+    private string? _pendingRestoreSaveError;
     private string? _preCheckError;
     private bool _loading;
 
@@ -707,6 +710,28 @@
             return;
         }
 
+        // If a prior attempt encrypted the database, failed to save settings, and failed to move
+        // the unencrypted copy back, move that copy back first before touching anything else so a
+        // retry can never overwrite the only unencrypted copy. Unrelated leftover copies from a
+        // setup that broke off elsewhere do not set these fields and are never moved over a DB.
+        if (_pendingRestorePlainBackupPath is not null && _pendingRestoreTargetDbPath is not null)
+        {
+            try
+            {
+                await SettingsSvc.RestorePlainDatabaseBackupAsync(_pendingRestoreTargetDbPath, _pendingRestorePlainBackupPath);
+                _pendingRestorePlainBackupPath = null;
+                _pendingRestoreTargetDbPath = null;
+                _pendingRestoreSaveError = null;
+                _databaseEncrypted = false;
+            }
+            catch (Exception restoreEx)
+            {
+                _error = $"Failed to save settings: {_pendingRestoreSaveError}. Could not restore the unencrypted database copy from '{_pendingRestorePlainBackupPath}' ({restoreEx.Message}); it holds your unencrypted database.";
+                _loading = false;
+                return;
+            }
+        }
+
         var isValid = await TotpService.VerifyCodeAsync(_createdUser, _totpCode.Trim());
         if (!isValid)
         {
@@ -728,7 +753,7 @@
             {
                 // Flush WAL data into the main DB file before copying,
                 // otherwise the copy may be missing recently committed data (e.g. the admin user).
-                using (var checkpoint = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={currentDbPath}"))
+                using (var checkpoint = oao.Web.Data.SqliteDatabaseConfig.CreateConnectionForPath(currentDbPath, pooling: false))
                 {
                     await checkpoint.OpenAsync();
                     using var cmd = checkpoint.CreateCommand();
@@ -817,6 +842,9 @@
                 }
                 catch (Exception restoreEx)
                 {
+                    _pendingRestorePlainBackupPath = plainBackupPath;
+                    _pendingRestoreTargetDbPath = targetDbPath;
+                    _pendingRestoreSaveError = ex.Message;
                     _error = $"Failed to save settings: {ex.Message}. Could not restore the unencrypted database copy from '{plainBackupPath}' ({restoreEx.Message}); it holds your unencrypted database.";
                 }
             }
@@ -866,14 +894,7 @@
         var connStr = PlatformDefaults.ConfigValueOrDefault(
             Config.GetConnectionString("Default"),
             $"Data Source={PlatformDefaults.DbPath}");
-        if (connStr is null) return null;
-        var prefix = "Data Source=";
-        var idx = connStr.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return null;
-        var pathStart = idx + prefix.Length;
-        var semicolonIdx = connStr.IndexOf(';', pathStart);
-        var path = semicolonIdx >= 0 ? connStr[pathStart..semicolonIdx] : connStr[pathStart..];
-        return Path.GetFullPath(path);
+        return oao.Web.Data.SqliteDatabaseConfig.TryExtractDatabasePath(connStr);
     }
 
     public ValueTask DisposeAsync()

@@ -264,6 +264,121 @@ public sealed class SettingsFileTests : IDisposable
     }
 
     [Fact]
+    public async Task Setup_SaveFailsAndRestoreFails_SecondPressDoesNotOverwritePlainCopy()
+    {
+        WriteSettings(CurrentAcme);
+        var dbPath = Path.Combine(_folder, "double-fail.db");
+        const string plainContent = "plain-database-content";
+        const string encryptedContent = "encrypted-database-content";
+        await File.WriteAllTextAsync(dbPath, plainContent);
+
+        var key = SetupSettingsService.GenerateDatabaseKey();
+        var dpProvider = new EphemeralDataProtectionProvider();
+        var plainCopyPath = dbPath + ".unencrypted-copy";
+        var saveAttempts = 0;
+        var restoreAttempts = 0;
+        var backupCreates = 0;
+
+        var service = new FaultInjectingSetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            dpProvider,
+            onEncrypt: (path, _, _) => File.WriteAllText(path, encryptedContent),
+            onSave: () =>
+            {
+                saveAttempts++;
+                if (saveAttempts == 1)
+                    throw new IOException("Simulated settings write failure");
+            },
+            onCreatePlainBackup: () => backupCreates++,
+            onRestorePlainBackup: () =>
+            {
+                restoreAttempts++;
+                if (restoreAttempts <= 2)
+                    throw new IOException("Simulated restore lock failure");
+            });
+
+        var (context, page) = await CreateSetupAtStep6Async(dbPath, key, dpProvider, service);
+        await using (context)
+        {
+            // Press 1: encryption succeeds, settings save fails, restore fails -> plain copy still holds plain content
+            await page.Find("button").ClickAsync();
+
+            Assert.Equal(1, backupCreates);
+            Assert.Equal(1, restoreAttempts);
+            Assert.True(File.Exists(plainCopyPath));
+            Assert.Equal(plainContent, await File.ReadAllTextAsync(plainCopyPath));
+            Assert.Equal(encryptedContent, await File.ReadAllTextAsync(dbPath));
+            Assert.Contains(plainCopyPath, page.Markup, StringComparison.Ordinal);
+            Assert.Contains("Could not restore the unencrypted database copy", page.Markup, StringComparison.Ordinal);
+            Assert.DoesNotContain("Setup Complete", page.Markup);
+
+            // Press 2: restore is attempted FIRST and fails again -> stops with same message, plain copy NEVER overwritten
+            await page.Find("button").ClickAsync();
+
+            Assert.Equal(1, backupCreates);
+            Assert.Equal(2, restoreAttempts);
+            Assert.Equal(1, saveAttempts);
+            Assert.True(File.Exists(plainCopyPath));
+            Assert.Equal(plainContent, await File.ReadAllTextAsync(plainCopyPath));
+            Assert.Equal(encryptedContent, await File.ReadAllTextAsync(dbPath));
+            Assert.Contains(plainCopyPath, page.Markup, StringComparison.Ordinal);
+            Assert.Contains("Could not restore the unencrypted database copy", page.Markup, StringComparison.Ordinal);
+            Assert.DoesNotContain("Setup Complete", page.Markup);
+
+            // Press 3: restore succeeds, then fresh backup + encrypt + save succeed -> setup completes
+            await page.Find("button").ClickAsync();
+
+            Assert.Equal(3, restoreAttempts);
+            Assert.Equal(2, backupCreates);
+            Assert.Equal(2, saveAttempts);
+            Assert.Contains("Setup Complete", page.Markup);
+            Assert.Equal(encryptedContent, await File.ReadAllTextAsync(dbPath));
+            Assert.False(File.Exists(plainCopyPath));
+            var protectedKey = (string?)ReadSettings()["oao"]!["DatabaseKey"];
+            Assert.False(string.IsNullOrWhiteSpace(protectedKey));
+            Assert.Equal(key, dpProvider.CreateProtector("DatabaseKey").Unprotect(protectedKey!));
+        }
+    }
+
+    [Fact]
+    public async Task Setup_UnrelatedLeftoverPlainCopy_IsNotMovedOverNewerDatabase()
+    {
+        WriteSettings(CurrentAcme);
+        var dbPath = Path.Combine(_folder, "newer-good.db");
+        var staleCopyPath = dbPath + ".unencrypted-copy";
+        const string newerContent = "newer-good-database-content";
+        const string staleContent = "stale-unrelated-copy-from-prior-aborted-setup";
+        await File.WriteAllTextAsync(dbPath, newerContent);
+        await File.WriteAllTextAsync(staleCopyPath, staleContent);
+
+        var key = SetupSettingsService.GenerateDatabaseKey();
+        var dpProvider = new EphemeralDataProtectionProvider();
+        string? observedSourceContentAtEncrypt = null;
+
+        var service = new FaultInjectingSetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            dpProvider,
+            onEncrypt: (path, _, unlockedCopy) =>
+            {
+                observedSourceContentAtEncrypt = File.ReadAllText(unlockedCopy ?? path);
+                File.WriteAllText(path, "encrypted-newer-content");
+            },
+            onSave: () => { });
+
+        var (context, page) = await CreateSetupAtStep6Async(dbPath, key, dpProvider, service);
+        await using (context)
+        {
+            await page.Find("button").ClickAsync();
+
+            Assert.Contains("Setup Complete", page.Markup);
+            Assert.Equal(newerContent, observedSourceContentAtEncrypt);
+            Assert.False(File.Exists(staleCopyPath));
+        }
+    }
+
+    [Fact]
     public async Task Setup_PlainCopyCannotBeRemoved_WarnsOnPageAndInLogWithPath()
     {
         WriteSettings(CurrentAcme);
@@ -448,6 +563,8 @@ public sealed class SettingsFileTests : IDisposable
         private readonly Action<string, string, string?> _onEncrypt;
         private readonly Action _onSave;
         private readonly bool _failDeletePlainBackup;
+        private readonly Action? _onCreatePlainBackup;
+        private readonly Action? _onRestorePlainBackup;
 
         public FaultInjectingSetupSettingsService(
             IWebHostEnvironment env,
@@ -455,12 +572,28 @@ public sealed class SettingsFileTests : IDisposable
             IDataProtectionProvider dataProtection,
             Action<string, string, string?> onEncrypt,
             Action onSave,
-            bool failDeletePlainBackup = false)
+            bool failDeletePlainBackup = false,
+            Action? onCreatePlainBackup = null,
+            Action? onRestorePlainBackup = null)
             : base(env, logger, dataProtection)
         {
             _onEncrypt = onEncrypt;
             _onSave = onSave;
             _failDeletePlainBackup = failDeletePlainBackup;
+            _onCreatePlainBackup = onCreatePlainBackup;
+            _onRestorePlainBackup = onRestorePlainBackup;
+        }
+
+        public override Task<string> CreatePlainDatabaseBackupAsync(string dbPath)
+        {
+            _onCreatePlainBackup?.Invoke();
+            return base.CreatePlainDatabaseBackupAsync(dbPath);
+        }
+
+        public override Task RestorePlainDatabaseBackupAsync(string dbPath, string backupPath)
+        {
+            _onRestorePlainBackup?.Invoke();
+            return base.RestorePlainDatabaseBackupAsync(dbPath, backupPath);
         }
 
         public override Task EncryptDatabaseAsync(string dbPath, string key, string? unlockedCopyPath = null)

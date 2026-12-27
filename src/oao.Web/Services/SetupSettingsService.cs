@@ -1,6 +1,9 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Data.Sqlite;
+using oao.Web.Data;
 
 namespace oao.Web.Services;
 
@@ -85,7 +88,7 @@ public class SetupSettingsService
 
         if (File.Exists(dbPath + "-wal"))
         {
-            using var checkpoint = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}");
+            using var checkpoint = SqliteDatabaseConfig.CreateConnectionForPath(dbPath, pooling: false);
             await checkpoint.OpenAsync();
             using var cmd = checkpoint.CreateCommand();
             cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
@@ -93,7 +96,7 @@ public class SetupSettingsService
         }
 
         var backupPath = dbPath + ".unencrypted-copy";
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        SqliteConnection.ClearAllPools();
         File.Copy(dbPath, backupPath, overwrite: true);
         if (!OperatingSystem.IsWindows())
         {
@@ -105,7 +108,7 @@ public class SetupSettingsService
 
     public virtual async Task RestorePlainDatabaseBackupAsync(string dbPath, string backupPath)
     {
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        SqliteConnection.ClearAllPools();
         await FileRetry.ExecuteAsync(
             () =>
             {
@@ -140,9 +143,10 @@ public class SetupSettingsService
     }
 
     /// <summary>
-    /// Encrypts an unencrypted SQLite database file using SQLCipher.
-    /// Accepts a pre-made unencrypted copy so the live DB file (held by EF Core) is not touched.
-    /// If <paramref name="unlockedCopyPath"/> is null, the method copies <paramref name="dbPath"/> itself.
+    /// Encrypts an unencrypted SQLite database file into SQLCipher 4 format using
+    /// SQLite3 Multiple Ciphers through the shared <see cref="SqliteDatabaseConfig"/>.
+    /// Accepts a pre-made unencrypted copy so the live DB file (held by EF Core) is not touched
+    /// and the caller's plain backup copy remains unencrypted until settings are saved.
     /// </summary>
     public virtual async Task EncryptDatabaseAsync(string dbPath, string key, string? unlockedCopyPath = null)
     {
@@ -151,48 +155,71 @@ public class SetupSettingsService
             throw new FileNotFoundException($"Database file not found at '{dbPath}'.", dbPath);
         }
 
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            throw new ArgumentException("Database encryption key cannot be empty.", nameof(key));
+        }
+
         var sourcePath = unlockedCopyPath ?? dbPath;
         var encryptedPath = dbPath + ".encrypted";
         try
         {
-            // If no unlocked copy was provided, make one so we don't fight EF Core's file lock
+            // Copy into a dedicated working file so neither the live DB nor the caller's plain backup is mutated in place.
             if (unlockedCopyPath is null)
             {
-                sourcePath = dbPath + ".unencrypted-copy";
-                // Clear pools first so the copy gets a consistent snapshot
-                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-                await Task.Delay(500);
-                File.Copy(dbPath, sourcePath, overwrite: true);
+                SqliteConnection.ClearAllPools();
             }
 
-            // Open the unencrypted copy and export to an encrypted file
-            // using SQLCipher's ATTACH + sqlcipher_export approach.
-            using var source = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={sourcePath}");
-            await source.OpenAsync();
-
-            using (var cmd = source.CreateCommand())
+            File.Copy(sourcePath, encryptedPath, overwrite: true);
+            if (!OperatingSystem.IsWindows())
             {
-                cmd.CommandText = $"ATTACH DATABASE '{encryptedPath.Replace("'", "''")}' AS encrypted KEY '{key.Replace("'", "''")}';";
-                await cmd.ExecuteNonQueryAsync();
+                File.SetUnixFileMode(encryptedPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
 
-            using (var cmd = source.CreateCommand())
+            if (unlockedCopyPath is null)
             {
-                cmd.CommandText = "SELECT sqlcipher_export('encrypted');";
-                await cmd.ExecuteNonQueryAsync();
+                if (File.Exists(sourcePath + "-wal"))
+                    File.Copy(sourcePath + "-wal", encryptedPath + "-wal", overwrite: true);
+                if (File.Exists(sourcePath + "-shm"))
+                    File.Copy(sourcePath + "-shm", encryptedPath + "-shm", overwrite: true);
             }
 
-            using (var cmd = source.CreateCommand())
+            // Open the working copy through the ONE shared SQLCipher 4 config, fold any WAL data
+            // into the main file, switch off WAL mode (required before encrypting a plain DB),
+            // and rekey directly via SQLitePCL.raw so key bytes never enter any SQL text or URI.
+            await using (var working = SqliteDatabaseConfig.CreateConnectionForPath(encryptedPath, pooling: false))
             {
-                cmd.CommandText = "DETACH DATABASE encrypted;";
-                await cmd.ExecuteNonQueryAsync();
+                await working.OpenAsync();
+
+                using (var cmd = working.CreateCommand())
+                {
+                    cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;";
+                    await cmd.ExecuteNonQueryAsync();
+                }
+
+                var keyBytes = Encoding.UTF8.GetBytes(key);
+                try
+                {
+                    var rc = SQLitePCL.raw.sqlite3_rekey(working.Handle!, keyBytes);
+                    if (rc != SQLitePCL.raw.SQLITE_OK)
+                        SqliteException.ThrowExceptionForRC(rc, working.Handle);
+                }
+                finally
+                {
+                    Array.Clear(keyBytes);
+                }
             }
 
-            source.Close();
+            SqliteConnection.ClearAllPools();
 
-            // Now swap: clear pools again so EF Core releases the live file, then replace it
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            await Task.Delay(500);
+            // Verify the encrypted file opens with the key before replacing the live database.
+            await using (var verified = await SqliteDatabaseConfig.OpenVerifiedConnectionAsync(
+                encryptedPath, key, pooling: false))
+            {
+                // OpenVerifiedConnectionAsync verifies header and sqlite_master readability.
+            }
+
+            SqliteConnection.ClearAllPools();
 
             await FileRetry.ExecuteAsync(
                 () =>
@@ -225,9 +252,10 @@ public class SetupSettingsService
         finally
         {
             // Clean up temp files
-            if (unlockedCopyPath is null && sourcePath != dbPath)
-                try { if (File.Exists(sourcePath)) File.Delete(sourcePath); } catch { }
-            try { if (File.Exists(encryptedPath)) File.Delete(encryptedPath); } catch { }
+            foreach (var tempFile in new[] { encryptedPath, encryptedPath + "-wal", encryptedPath + "-shm" })
+            {
+                try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+            }
         }
     }
 }
