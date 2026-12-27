@@ -274,11 +274,11 @@ public class SetupSettingsService
 
     public virtual async Task RestorePlainDatabaseBackupAsync(string dbPath, string backupPath)
     {
-        SqliteConnection.ClearAllPools();
         await FileRetry.ExecuteAsync(
             () =>
             {
-                File.Move(backupPath, dbPath, overwrite: true);
+                SqliteConnection.ClearAllPools();
+                MoveFileCore(backupPath, dbPath, overwrite: true);
                 return Task.CompletedTask;
             },
             ex => ex is IOException or UnauthorizedAccessException);
@@ -306,6 +306,11 @@ public class SetupSettingsService
     {
         if (File.Exists(path))
             File.Delete(path);
+    }
+
+    protected virtual void MoveFileCore(string sourcePath, string destinationPath, bool overwrite)
+    {
+        File.Move(sourcePath, destinationPath, overwrite);
     }
 
     /// <summary>
@@ -402,12 +407,11 @@ public class SetupSettingsService
                 await ReleaseActiveWriteLockAsync(fullDbPath);
             }
 
-            SqliteConnection.ClearAllPools();
-
             await FileRetry.ExecuteAsync(
                 () =>
                 {
-                    File.Move(encryptedPath, fullDbPath, overwrite: true);
+                    SqliteConnection.ClearAllPools();
+                    MoveFileCore(encryptedPath, fullDbPath, overwrite: true);
                     return Task.CompletedTask;
                 },
                 ex => ex is IOException or UnauthorizedAccessException);

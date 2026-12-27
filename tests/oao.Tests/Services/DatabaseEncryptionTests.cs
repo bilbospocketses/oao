@@ -310,11 +310,46 @@ public sealed class DatabaseEncryptionTests : IDisposable
                 File.GetUnixFileMode(plainBackupPath));
         }
 
-        await service.EncryptDatabaseAsync(dbPath, key, unlockedCopyPath: plainBackupPath);
-        await service.DeletePlainDatabaseBackupAsync(plainBackupPath);
+        if (OperatingSystem.IsWindows())
+        {
+            var refusal = await Assert.ThrowsAnyAsync<Exception>(
+                () => service.EncryptDatabaseAsync(dbPath, key, unlockedCopyPath: plainBackupPath));
+            Assert.True(
+                refusal is IOException or UnauthorizedAccessException,
+                $"Expected IOException or UnauthorizedAccessException on Windows while reader is open, got {refusal.GetType().FullName}: {refusal.Message}");
 
-        readerTx.Dispose();
-        await readerConn.CloseAsync();
+            Assert.True(SqliteDatabaseConfig.HasPlainSqliteHeader(dbPath));
+            Assert.False(File.Exists(dbPath + ".encrypted"));
+            Assert.True(File.Exists(plainBackupPath));
+
+            var intactOptions = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, password: null, pooling: false))
+                .Options;
+            await using (var intact = new AppDbContext(intactOptions))
+            {
+                var intactProfiles = await intact.ModelProfiles.Select(p => p.Name).OrderBy(n => n).ToListAsync();
+                Assert.Equal(["committed-wal-model", "fixture-model"], intactProfiles);
+
+                var intactUsers = await intact.Users.Select(u => u.UserName).OrderBy(n => n).ToListAsync();
+                Assert.Equal(["seed-admin", "wal-admin"], intactUsers);
+            }
+
+            readerTx.Dispose();
+            await readerConn.CloseAsync();
+            SqliteConnection.ClearAllPools();
+
+            await service.EncryptDatabaseAsync(dbPath, key, unlockedCopyPath: plainBackupPath);
+            await service.DeletePlainDatabaseBackupAsync(plainBackupPath);
+        }
+        else
+        {
+            await service.EncryptDatabaseAsync(dbPath, key, unlockedCopyPath: plainBackupPath);
+            await service.DeletePlainDatabaseBackupAsync(plainBackupPath);
+
+            readerTx.Dispose();
+            await readerConn.CloseAsync();
+        }
+
         SqliteConnection.ClearAllPools();
 
         Assert.False(SqliteDatabaseConfig.HasPlainSqliteHeader(dbPath));
@@ -372,10 +407,44 @@ public sealed class DatabaseEncryptionTests : IDisposable
 
         var key = SetupSettingsService.GenerateDatabaseKey();
         var service = CreateSettingsService();
-        await service.EncryptDatabaseAsync(dbPath, key);
 
-        readerTx.Dispose();
-        await readerConn.CloseAsync();
+        if (OperatingSystem.IsWindows())
+        {
+            var refusal = await Assert.ThrowsAnyAsync<Exception>(
+                () => service.EncryptDatabaseAsync(dbPath, key));
+            Assert.True(
+                refusal is IOException or UnauthorizedAccessException,
+                $"Expected IOException or UnauthorizedAccessException on Windows while reader is open, got {refusal.GetType().FullName}: {refusal.Message}");
+
+            Assert.True(SqliteDatabaseConfig.HasPlainSqliteHeader(dbPath));
+            Assert.False(File.Exists(dbPath + ".encrypted"));
+
+            var intactOptions = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, password: null, pooling: false))
+                .Options;
+            await using (var intact = new AppDbContext(intactOptions))
+            {
+                var intactProfiles = await intact.ModelProfiles.Select(p => p.Name).OrderBy(n => n).ToListAsync();
+                Assert.Equal(["committed-direct-wal-model", "fixture-model"], intactProfiles);
+
+                var intactUsers = await intact.Users.Select(u => u.UserName).OrderBy(n => n).ToListAsync();
+                Assert.Equal(["seed-admin"], intactUsers);
+            }
+
+            readerTx.Dispose();
+            await readerConn.CloseAsync();
+            SqliteConnection.ClearAllPools();
+
+            await service.EncryptDatabaseAsync(dbPath, key);
+        }
+        else
+        {
+            await service.EncryptDatabaseAsync(dbPath, key);
+
+            readerTx.Dispose();
+            await readerConn.CloseAsync();
+        }
+
         SqliteConnection.ClearAllPools();
 
         Assert.False(SqliteDatabaseConfig.HasPlainSqliteHeader(dbPath));
@@ -525,6 +594,131 @@ public sealed class DatabaseEncryptionTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task EncryptDatabase_ClearsPooledConnectionsBeforeEachMoveRetry()
+    {
+        var dbPath = Path.Combine(_folder, "pool-retry-encrypt.db");
+        await SeedRealAppDatabaseAsync(dbPath);
+
+        var key = SetupSettingsService.GenerateDatabaseKey();
+        var attempts = 0;
+        var fdsOnSecondAttempt = -1;
+
+        var service = CreateMoveInterceptingSettingsService((src, dst, overwrite, baseMove) =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                using (var pooled = SqliteDatabaseConfig.CreateConnectionForPath(dbPath, pooling: true))
+                {
+                    pooled.Open();
+                    using var cmd = pooled.CreateCommand();
+                    cmd.CommandText = "SELECT count(*) FROM sqlite_master;";
+                    _ = cmd.ExecuteScalar();
+                }
+
+                if (OperatingSystem.IsLinux())
+                {
+                    Assert.True(
+                        CountOpenProcessFdsForFile(dbPath) > 0,
+                        "Expected pooled SQLite connection to keep an open handle to the database file.");
+                }
+
+                throw new IOException("Simulated transient sharing violation on first move attempt.");
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                fdsOnSecondAttempt = CountOpenProcessFdsForFile(dbPath);
+                Assert.Equal(0, fdsOnSecondAttempt);
+            }
+
+            baseMove(src, dst, overwrite);
+        });
+
+        var plainBackupPath = await service.CreatePlainDatabaseBackupAsync(dbPath);
+        await service.EncryptDatabaseAsync(dbPath, key, unlockedCopyPath: plainBackupPath);
+        await service.DeletePlainDatabaseBackupAsync(plainBackupPath);
+        SqliteConnection.ClearAllPools();
+
+        Assert.Equal(2, attempts);
+        if (OperatingSystem.IsLinux())
+            Assert.Equal(0, fdsOnSecondAttempt);
+
+        Assert.False(SqliteDatabaseConfig.HasPlainSqliteHeader(dbPath));
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, key, pooling: false))
+            .Options;
+        await using var reopened = new AppDbContext(options);
+        Assert.Equal("fixture-model", (await reopened.ModelProfiles.SingleAsync()).Name);
+        Assert.Equal("seed-admin", (await reopened.Users.SingleAsync()).UserName);
+    }
+
+    [Fact]
+    public async Task RestorePlainDatabaseBackup_ClearsPooledConnectionsBeforeEachMoveRetry()
+    {
+        var dbPath = Path.Combine(_folder, "pool-retry-restore.db");
+        await SeedRealAppDatabaseAsync(dbPath);
+
+        var key = SetupSettingsService.GenerateDatabaseKey();
+        var setupService = CreateSettingsService();
+        var plainBackupPath = await setupService.CreatePlainDatabaseBackupAsync(dbPath);
+        await setupService.EncryptDatabaseAsync(dbPath, key, unlockedCopyPath: plainBackupPath);
+        SqliteConnection.ClearAllPools();
+        Assert.False(SqliteDatabaseConfig.HasPlainSqliteHeader(dbPath));
+
+        var attempts = 0;
+        var fdsOnSecondAttempt = -1;
+
+        var restoreService = CreateMoveInterceptingSettingsService((src, dst, overwrite, baseMove) =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                using (var pooled = SqliteDatabaseConfig.CreateConnectionForPath(dbPath, key, pooling: true))
+                {
+                    pooled.Open();
+                    using var cmd = pooled.CreateCommand();
+                    cmd.CommandText = "SELECT count(*) FROM sqlite_master;";
+                    _ = cmd.ExecuteScalar();
+                }
+
+                if (OperatingSystem.IsLinux())
+                {
+                    Assert.True(
+                        CountOpenProcessFdsForFile(dbPath) > 0,
+                        "Expected pooled SQLite connection to keep an open handle to the database file.");
+                }
+
+                throw new IOException("Simulated transient sharing violation on first restore attempt.");
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                fdsOnSecondAttempt = CountOpenProcessFdsForFile(dbPath);
+                Assert.Equal(0, fdsOnSecondAttempt);
+            }
+
+            baseMove(src, dst, overwrite);
+        });
+
+        await restoreService.RestorePlainDatabaseBackupAsync(dbPath, plainBackupPath);
+        SqliteConnection.ClearAllPools();
+
+        Assert.Equal(2, attempts);
+        if (OperatingSystem.IsLinux())
+            Assert.Equal(0, fdsOnSecondAttempt);
+
+        Assert.True(SqliteDatabaseConfig.HasPlainSqliteHeader(dbPath));
+        Assert.False(File.Exists(plainBackupPath));
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, password: null, pooling: false))
+            .Options;
+        await using var reopened = new AppDbContext(options);
+        Assert.Equal("fixture-model", (await reopened.ModelProfiles.SingleAsync()).Name);
+        Assert.Equal("seed-admin", (await reopened.Users.SingleAsync()).UserName);
+    }
+
     private async Task SeedRealAppDatabaseAsync(string dbPath)
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
@@ -561,6 +755,65 @@ public sealed class DatabaseEncryptionTests : IDisposable
             env.Object,
             NullLogger<SetupSettingsService>.Instance,
             new EphemeralDataProtectionProvider());
+    }
+
+    private SetupSettingsService CreateMoveInterceptingSettingsService(
+        Action<string, string, bool, Action<string, string, bool>> onMove)
+    {
+        var env = new Mock<IWebHostEnvironment>();
+        env.Setup(e => e.ContentRootPath).Returns(_folder);
+        return new MoveInterceptingSetupSettingsService(
+            env.Object,
+            NullLogger<SetupSettingsService>.Instance,
+            new EphemeralDataProtectionProvider(),
+            onMove);
+    }
+
+    private static int CountOpenProcessFdsForFile(string targetPath)
+    {
+        var fullTarget = Path.GetFullPath(targetPath);
+        var resolved = File.ResolveLinkTarget(fullTarget, returnFinalTarget: true);
+        var expectedPath = resolved is not null ? Path.GetFullPath(resolved.FullName) : fullTarget;
+
+        var count = 0;
+        foreach (var entry in Directory.EnumerateFileSystemEntries("/proc/self/fd"))
+        {
+            try
+            {
+                var linkTarget = new FileInfo(entry).LinkTarget;
+                if (string.IsNullOrEmpty(linkTarget))
+                    continue;
+
+                if (string.Equals(linkTarget, expectedPath, StringComparison.Ordinal))
+                    count++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Ephemeral file descriptors (including the enumerator handle) may close mid-scan.
+            }
+        }
+
+        return count;
+    }
+
+    private sealed class MoveInterceptingSetupSettingsService : SetupSettingsService
+    {
+        private readonly Action<string, string, bool, Action<string, string, bool>> _onMove;
+
+        public MoveInterceptingSetupSettingsService(
+            IWebHostEnvironment env,
+            Microsoft.Extensions.Logging.ILogger<SetupSettingsService> logger,
+            IDataProtectionProvider dataProtection,
+            Action<string, string, bool, Action<string, string, bool>> onMove)
+            : base(env, logger, dataProtection)
+        {
+            _onMove = onMove;
+        }
+
+        protected override void MoveFileCore(string sourcePath, string destinationPath, bool overwrite)
+        {
+            _onMove(sourcePath, destinationPath, overwrite, base.MoveFileCore);
+        }
     }
 
     private sealed record SqliteProviderAudit(
