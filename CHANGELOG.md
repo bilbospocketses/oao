@@ -8,6 +8,9 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 
 ## [Unreleased]
 
+### Changed
+- Declare the default Fish Speech Docker image and check its declaration in CI so it stays visible to the Docker image keep tools.
+
 ## [0.7.0] - 2026-12-27
 
 ### Fixed (2026-12-27)

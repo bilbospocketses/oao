@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "images": [
+    {
+      "ref": "fishaudio/fish-speech:server-cuda-v2.0.0-beta",
+      "kind": "pin",
+      "purpose": "Default Fish Speech runtime image pulled by setup"
+    }
+  ],
+  "ignore": []
+}

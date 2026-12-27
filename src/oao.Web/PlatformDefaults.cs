@@ -39,7 +39,7 @@ public static class PlatformDefaults
     /// The Fish Speech image the app is built for. The plain server-cuda tag fails at startup:
     /// https://github.com/fishaudio/fish-speech/issues/1118
     /// </summary>
-    public const string DefaultImageTag = "fishaudio/fish-speech:server-cuda-v2.0.0-beta";
+    public const string DefaultImageTag = "fishaudio/fish-speech:server-cuda-v2.0.0-beta"; // docker-keep: fishaudio/fish-speech:server-cuda-v2.0.0-beta
 
     /// <summary>
     /// Returns the config value if non-empty, otherwise returns the platform default.
