@@ -163,7 +163,8 @@ public static class SqliteDatabaseConfig
             return false;
 
         Span<byte> header = stackalloc byte[16];
-        using var stream = File.OpenRead(filePath);
+        using var stream = new FileStream(
+            filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var totalRead = 0;
         while (totalRead < header.Length)
         {
