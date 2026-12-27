@@ -48,7 +48,7 @@
                         var first = focusables[0];
                         var last = focusables[focusables.length - 1];
                         if (e.shiftKey) {
-                            if (document.activeElement === first || !dialogEl.contains(document.activeElement)) {
+                            if (document.activeElement === first || document.activeElement === dialogEl || !dialogEl.contains(document.activeElement)) {
                                 e.preventDefault();
                                 last.focus();
                             }
@@ -75,8 +75,18 @@
                     if (entry.el && entry.onKeyDown) {
                         entry.el.removeEventListener('keydown', entry.onKeyDown);
                     }
-                    if (entry.previousFocus && entry.previousFocus.isConnected && typeof entry.previousFocus.focus === 'function') {
-                        entry.previousFocus.focus();
+                    var prev = entry.previousFocus;
+                    var prevDisabled = prev && (prev.disabled || (typeof prev.hasAttribute === 'function' && prev.hasAttribute('disabled')));
+                    if (prev && prev.isConnected && !prevDisabled && typeof prev.focus === 'function') {
+                        prev.focus();
+                        return;
+                    }
+                    var heading = document.querySelector('main h1, main h2, main h3') || document.querySelector('h1, h2, h3');
+                    if (heading && typeof heading.focus === 'function') {
+                        if (typeof heading.hasAttribute === 'function' && !heading.hasAttribute('tabindex') && typeof heading.setAttribute === 'function') {
+                            heading.setAttribute('tabindex', '-1');
+                        }
+                        heading.focus();
                     }
                 }
             };

@@ -61,15 +61,82 @@ public class SetupSettingsService
             var protector = _dataProtection.CreateProtector("DatabaseKey");
             oao["DatabaseKey"] = protector.Protect(databaseKey);
         }
+        else
+        {
+            oao["DatabaseKey"] = "";
+        }
 
         // Acme
         root["Acme"]!["EmailAddress"] = string.IsNullOrWhiteSpace(domain) ? "" : email ?? "";
 
         var options = new JsonSerializerOptions { WriteIndented = true };
         var output = root.ToJsonString(options);
-        await AtomicFileWriter.WriteAllTextAsync(settingsPath, output);
+        await AtomicFileWriter.WriteAllTextAsync(settingsPath, output, logger: _logger);
 
         _logger.LogInformation("Settings saved to {Path}", settingsPath);
+    }
+
+    public virtual async Task<string> CreatePlainDatabaseBackupAsync(string dbPath)
+    {
+        if (!File.Exists(dbPath))
+        {
+            throw new FileNotFoundException($"Database file not found at '{dbPath}'.", dbPath);
+        }
+
+        if (File.Exists(dbPath + "-wal"))
+        {
+            using var checkpoint = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}");
+            await checkpoint.OpenAsync();
+            using var cmd = checkpoint.CreateCommand();
+            cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var backupPath = dbPath + ".unencrypted-copy";
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        File.Copy(dbPath, backupPath, overwrite: true);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(backupPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        return backupPath;
+    }
+
+    public virtual async Task RestorePlainDatabaseBackupAsync(string dbPath, string backupPath)
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        await FileRetry.ExecuteAsync(
+            () =>
+            {
+                File.Move(backupPath, dbPath, overwrite: true);
+                return Task.CompletedTask;
+            },
+            ex => ex is IOException or UnauthorizedAccessException);
+        _logger.LogWarning("Restored unencrypted database copy from {BackupPath} to {DbPath}", backupPath, dbPath);
+    }
+
+    public virtual Task DeletePlainDatabaseBackupAsync(string backupPath)
+    {
+        try
+        {
+            DeleteFileCore(backupPath);
+            return Task.CompletedTask;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Could not remove unencrypted database copy at {Path}. This file holds the unencrypted database and must be deleted manually.",
+                backupPath);
+            throw;
+        }
+    }
+
+    protected virtual void DeleteFileCore(string path)
+    {
+        if (File.Exists(path))
+            File.Delete(path);
     }
 
     /// <summary>
@@ -127,13 +194,26 @@ public class SetupSettingsService
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             await Task.Delay(500);
 
-            File.Move(encryptedPath, dbPath, overwrite: true);
+            await FileRetry.ExecuteAsync(
+                () =>
+                {
+                    File.Move(encryptedPath, dbPath, overwrite: true);
+                    return Task.CompletedTask;
+                },
+                ex => ex is IOException or UnauthorizedAccessException);
 
-            // Remove WAL/SHM journal files
+            // Remove WAL/SHM journal files (best effort after the encrypted DB is in place)
             var walPath = dbPath + "-wal";
             var shmPath = dbPath + "-shm";
-            if (File.Exists(walPath)) File.Delete(walPath);
-            if (File.Exists(shmPath)) File.Delete(shmPath);
+            try
+            {
+                if (File.Exists(walPath)) File.Delete(walPath);
+                if (File.Exists(shmPath)) File.Delete(shmPath);
+            }
+            catch (Exception walEx)
+            {
+                _logger.LogWarning(walEx, "Could not remove SQLite journal files for {Path}", dbPath);
+            }
 
             _logger.LogInformation("Database encrypted successfully at {Path}", dbPath);
         }

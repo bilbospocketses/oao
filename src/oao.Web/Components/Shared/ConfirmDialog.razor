@@ -97,16 +97,38 @@
 
     private async Task Confirm()
     {
-        Hide();
-        await CloseJsAsync();
-        await OnConfirm.InvokeAsync();
+        IsVisible = false;
+        _pendingOpen = false;
+        _pendingClose = false;
+        StateHasChanged();
+
+        try
+        {
+            await OnConfirm.InvokeAsync();
+        }
+        finally
+        {
+            _pendingClose = true;
+            StateHasChanged();
+        }
     }
 
     private async Task Cancel()
     {
-        Hide();
-        await CloseJsAsync();
-        await OnCancel.InvokeAsync();
+        IsVisible = false;
+        _pendingOpen = false;
+        _pendingClose = false;
+        StateHasChanged();
+
+        try
+        {
+            await OnCancel.InvokeAsync();
+        }
+        finally
+        {
+            _pendingClose = true;
+            StateHasChanged();
+        }
     }
 
     private async Task CloseJsAsync()

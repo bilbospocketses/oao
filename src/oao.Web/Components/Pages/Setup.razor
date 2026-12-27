@@ -316,6 +316,15 @@
                 @* --- Step 7: Setup Complete --- *@
                 <h5>Setup Complete</h5>
 
+                @if (!string.IsNullOrEmpty(_encryptionWarning))
+                {
+                    <div class="alert alert-warning">@_encryptionWarning</div>
+                }
+                @if (!string.IsNullOrEmpty(_plainBackupWarning))
+                {
+                    <div class="alert alert-warning">@_plainBackupWarning</div>
+                }
+
                 @if (DownloadSvc.HasActiveDownloads)
                 {
                     <div class="alert alert-warning">
@@ -357,7 +366,7 @@
                         {
                             <p><strong>Domain:</strong> @_domain</p>
                         }
-                        <p><strong>Database encryption:</strong> @(string.IsNullOrWhiteSpace(_databaseKey) ? "Disabled" : "Enabled (SQLCipher)")</p>
+                        <p><strong>Database encryption:</strong> @(_databaseEncrypted ? "Enabled (SQLCipher)" : "Disabled")</p>
                         <p><strong>Admin account:</strong> @_adminModel.Username</p>
                         <p><strong>TOTP:</strong> Enabled</p>
                     </div>
@@ -383,6 +392,9 @@
 @code {
     private int _step = 1;
     private string? _error;
+    private string? _encryptionWarning;
+    private string? _plainBackupWarning;
+    private bool _databaseEncrypted;
     private string? _preCheckError;
     private bool _loading;
 
@@ -683,6 +695,9 @@
     private async Task VerifyTotpAndComplete()
     {
         _error = null;
+        _encryptionWarning = null;
+        _plainBackupWarning = null;
+        _databaseEncrypted = false;
         _loading = true;
 
         if (_createdUser is null)
@@ -743,22 +758,43 @@
             }
         }
 
-        // Encrypt the database BEFORE saving settings so a failed encryption never leaves a key in appsettings.json
-        if (!string.IsNullOrWhiteSpace(_databaseKey))
+        // Keep an unencrypted copy beside the database until settings save returns;
+        // if encryption fails, save chosen settings without the key and show a warning on step 7.
+        var requestedKey = string.IsNullOrWhiteSpace(_databaseKey) ? null : _databaseKey.Trim();
+        var keyToSave = requestedKey;
+        string? plainBackupPath = null;
+
+        if (requestedKey is not null)
         {
             try
             {
-                await SettingsSvc.EncryptDatabaseAsync(targetDbPath, _databaseKey.Trim());
+                plainBackupPath = await SettingsSvc.CreatePlainDatabaseBackupAsync(targetDbPath);
+                await SettingsSvc.EncryptDatabaseAsync(targetDbPath, requestedKey, unlockedCopyPath: plainBackupPath);
+                _databaseEncrypted = true;
             }
             catch (Exception ex)
             {
-                _error = $"Database encryption failed: {ex.Message}. The database is unencrypted. You can retry encryption manually after restarting.";
-                _loading = false;
-                return;
+                keyToSave = null;
+                _databaseEncrypted = false;
+                _encryptionWarning = $"Database encryption failed: {ex.Message}. Your chosen settings were saved without encryption, and the database is not encrypted.";
+
+                if (plainBackupPath is not null)
+                {
+                    try
+                    {
+                        await SettingsSvc.DeletePlainDatabaseBackupAsync(plainBackupPath);
+                    }
+                    catch (Exception deleteEx)
+                    {
+                        _plainBackupWarning = $"Warning: Could not remove the unencrypted database copy at '{plainBackupPath}' ({deleteEx.Message}). It holds your unencrypted database; please delete it manually.";
+                    }
+
+                    plainBackupPath = null;
+                }
             }
         }
 
-        // Save all settings to appsettings.json (after user creation and encryption succeed)
+        // Save all settings to appsettings.json (with key if encrypted, without key otherwise)
         try
         {
             await SettingsSvc.SaveSettingsAsync(
@@ -767,13 +803,44 @@
                 _portStart, _portEnd,
                 string.IsNullOrWhiteSpace(_domain) ? null : _domain.Trim(),
                 string.IsNullOrWhiteSpace(_email) ? null : _email.Trim(),
-                string.IsNullOrWhiteSpace(_databaseKey) ? null : _databaseKey.Trim());
+                keyToSave);
         }
         catch (Exception ex)
         {
-            _error = $"Failed to save settings: {ex.Message}";
+            if (plainBackupPath is not null)
+            {
+                try
+                {
+                    await SettingsSvc.RestorePlainDatabaseBackupAsync(targetDbPath, plainBackupPath);
+                    _databaseEncrypted = false;
+                    _error = $"Failed to save settings: {ex.Message}. The database is not encrypted and the settings were not saved.";
+                }
+                catch (Exception restoreEx)
+                {
+                    _error = $"Failed to save settings: {ex.Message}. Could not restore the unencrypted database copy from '{plainBackupPath}' ({restoreEx.Message}); it holds your unencrypted database.";
+                }
+            }
+            else
+            {
+                _error = $"Failed to save settings: {ex.Message}. The settings were not saved.";
+            }
+
+            _encryptionWarning = null;
             _loading = false;
             return;
+        }
+
+        // Remove the plain copy only after settings have been saved; warn on page and log if removal fails.
+        if (plainBackupPath is not null)
+        {
+            try
+            {
+                await SettingsSvc.DeletePlainDatabaseBackupAsync(plainBackupPath);
+            }
+            catch (Exception deleteEx)
+            {
+                _plainBackupWarning = $"Warning: Could not remove the unencrypted database copy at '{plainBackupPath}' ({deleteEx.Message}). It holds your unencrypted database; please delete it manually.";
+            }
         }
 
         _step = 7;

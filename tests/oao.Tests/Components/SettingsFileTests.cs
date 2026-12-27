@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using oao.Web.Components.Pages;
@@ -145,35 +146,207 @@ public sealed class SettingsFileTests : IDisposable
     }
 
     [Fact]
-    public async Task Setup_FailedEncryption_SavesNoKeyToSettings()
+    public async Task Setup_FailedEncryption_SavesChosenSettingsWithoutKey_AndShowsWarningOnStep7()
     {
         WriteSettings(CurrentAcme);
         var dbPath = Path.Combine(_folder, "corrupt.db");
         await File.WriteAllTextAsync(dbPath, "this-is-not-a-valid-sqlite-database");
 
-        var (context, page) = await CreateSetupAtStep6Async(dbPath, "super-secret-key-123");
+        var (context, page) = await CreateSetupAtStep6Async(
+            dbPath,
+            "super-secret-key-123",
+            portStart: 9101,
+            portEnd: 9199,
+            domain: "chosen.example.com",
+            email: "ops@chosen.example.com");
         await using (context)
         {
             await page.Find("button").ClickAsync();
 
+            Assert.Contains("Setup Complete", page.Markup);
             Assert.Contains("Database encryption failed:", page.Markup);
-            Assert.Equal("", (string?)ReadSettings()["oao"]!["DatabaseKey"]);
+            Assert.DoesNotContain("You can retry encryption manually after restarting", page.Markup);
+            Assert.DoesNotContain("Enabled (SQLCipher)", page.Markup);
+
+            var root = ReadSettings();
+            Assert.Equal("", (string?)root["oao"]!["DatabaseKey"]);
+            Assert.Equal(_folder, (string?)root["oao"]!["DataRoot"]);
+            Assert.Equal(9101, (int?)root["oao"]!["PortRange"]!["Start"]);
+            Assert.Equal(9199, (int?)root["oao"]!["PortRange"]!["End"]);
+            Assert.Equal("chosen.example.com", (string?)root["oao"]!["Domain"]);
+            Assert.Equal("ops@chosen.example.com", (string?)root["Acme"]!["EmailAddress"]);
+            Assert.Equal($"Data Source={Path.GetFullPath(dbPath)}", (string?)root["ConnectionStrings"]!["Default"]);
         }
     }
 
     [Fact]
-    public async Task Setup_MissingDatabase_FailsEncryptionAndSavesNoKey()
+    public async Task Setup_MissingDatabase_FailsEncryption_SavesChosenSettingsWithoutKey()
     {
         WriteSettings(CurrentAcme);
         var missingDbPath = Path.Combine(_folder, "does-not-exist.db");
 
-        var (context, page) = await CreateSetupAtStep6Async(missingDbPath, "super-secret-key-123");
+        var (context, page) = await CreateSetupAtStep6Async(
+            missingDbPath,
+            "super-secret-key-123",
+            domain: "missing-db.example.com",
+            email: "admin@missing-db.example.com");
         await using (context)
         {
             await page.Find("button").ClickAsync();
 
+            Assert.Contains("Setup Complete", page.Markup);
             Assert.Contains("Database encryption failed:", page.Markup);
+            Assert.DoesNotContain("You can retry encryption manually after restarting", page.Markup);
+
+            var root = ReadSettings();
+            Assert.Equal("", (string?)root["oao"]!["DatabaseKey"]);
+            Assert.Equal("missing-db.example.com", (string?)root["oao"]!["Domain"]);
+            Assert.Equal("admin@missing-db.example.com", (string?)root["Acme"]!["EmailAddress"]);
+        }
+    }
+
+    [Fact]
+    public async Task Setup_SaveSettingsFailsAfterEncryption_RestoresPlainDatabaseAndAllowsRetry()
+    {
+        WriteSettings(CurrentAcme);
+        var dbPath = Path.Combine(_folder, "retryable.db");
+        const string plainContent = "plain-database-content";
+        const string encryptedContent = "encrypted-database-content";
+        await File.WriteAllTextAsync(dbPath, plainContent);
+
+        var key = SetupSettingsService.GenerateDatabaseKey();
+        var dpProvider = new EphemeralDataProtectionProvider();
+        var plainCopyPath = dbPath + ".unencrypted-copy";
+        var plainCopyExistedDuringSave = false;
+        var saveAttempts = 0;
+
+        var service = new FaultInjectingSetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            dpProvider,
+            onEncrypt: (path, _, unlockedCopy) =>
+            {
+                // Real encryption replaces the target file with encrypted bytes while keeping the plain copy.
+                File.WriteAllText(path, encryptedContent);
+            },
+            onSave: () =>
+            {
+                saveAttempts++;
+                plainCopyExistedDuringSave = File.Exists(plainCopyPath);
+                if (saveAttempts == 1)
+                    throw new IOException("Simulated settings write failure");
+            });
+
+        var (context, page) = await CreateSetupAtStep6Async(dbPath, key, dpProvider, service);
+        await using (context)
+        {
+            // First press: encryption succeeds, settings save fails -> plain DB restored
+            await page.Find("button").ClickAsync();
+
+            Assert.True(plainCopyExistedDuringSave, "Plain copy must remain beside the database until settings save returns.");
+            Assert.Equal(plainContent, await File.ReadAllTextAsync(dbPath));
+            Assert.False(File.Exists(plainCopyPath), "Plain copy must be moved back on save failure.");
+            Assert.Contains("not encrypted", page.Markup, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("settings were not saved", page.Markup, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Setup Complete", page.Markup);
             Assert.Equal("", (string?)ReadSettings()["oao"]!["DatabaseKey"]);
+
+            // Second press: settings save succeeds -> DB encrypted, key saved, plain copy removed
+            await page.Find("button").ClickAsync();
+
+            Assert.Contains("Setup Complete", page.Markup);
+            Assert.Equal(encryptedContent, await File.ReadAllTextAsync(dbPath));
+            Assert.False(File.Exists(plainCopyPath), "Plain copy must be removed after a successful save.");
+            var protectedKey = (string?)ReadSettings()["oao"]!["DatabaseKey"];
+            Assert.False(string.IsNullOrWhiteSpace(protectedKey));
+            Assert.Equal(key, dpProvider.CreateProtector("DatabaseKey").Unprotect(protectedKey!));
+        }
+    }
+
+    [Fact]
+    public async Task Setup_PlainCopyCannotBeRemoved_WarnsOnPageAndInLogWithPath()
+    {
+        WriteSettings(CurrentAcme);
+        var dbDir = Path.Combine(_folder, "db-dir");
+        Directory.CreateDirectory(dbDir);
+        var dbPath = Path.Combine(dbDir, "oao.db");
+        await File.WriteAllTextAsync(dbPath, "plain-database-content");
+
+        var key = SetupSettingsService.GenerateDatabaseKey();
+        var dpProvider = new EphemeralDataProtectionProvider();
+        var plainCopyPath = dbPath + ".unencrypted-copy";
+        var logger = new CapturingLogger<SetupSettingsService>();
+
+        var service = new FaultInjectingSetupSettingsService(
+            CreateEnvironment(),
+            logger,
+            dpProvider,
+            onEncrypt: (path, _, _) => File.WriteAllText(path, "encrypted-database-content"),
+            onSave: () => { },
+            failDeletePlainBackup: true);
+
+        var (context, page) = await CreateSetupAtStep6Async(dbPath, key, dpProvider, service);
+        await using (context)
+        {
+            await page.Find("button").ClickAsync();
+
+            Assert.Contains("Setup Complete", page.Markup);
+            Assert.Contains(plainCopyPath, page.Markup, StringComparison.Ordinal);
+            Assert.Contains("unencrypted", page.Markup, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(logger.Messages, m => m.Contains(plainCopyPath, StringComparison.Ordinal) && m.Contains("unencrypted", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    [Fact]
+    public async Task SettingsPage_FailedSave_CatchesExceptionAndDisplaysError()
+    {
+        WriteSettings(CurrentAcme);
+        UnixFileMode? originalMode = null;
+        UnixFileMode? originalDirMode = null;
+        FileAttributes? originalAttrs = null;
+        try
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                originalMode = File.GetUnixFileMode(SettingsPath);
+                originalDirMode = File.GetUnixFileMode(_folder);
+                // Make both file and folder read-only so both atomic write and in-place fallback fail.
+                File.SetUnixFileMode(SettingsPath, UnixFileMode.UserRead);
+                File.SetUnixFileMode(_folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
+            else
+            {
+                originalAttrs = File.GetAttributes(SettingsPath);
+                File.SetAttributes(SettingsPath, originalAttrs.Value | FileAttributes.ReadOnly);
+            }
+
+            await using var context = new BunitContext();
+            context.Services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+            context.Services.AddSingleton(CreateEnvironment());
+            var page = context.Render<AdminSettings>();
+            page.Find("input").Change("blocked.example.com");
+
+            await page.Find("button").ClickAsync();
+
+            Assert.Contains("alert-danger", page.Markup);
+            Assert.Contains("Failed to save settings", page.Markup);
+            Assert.DoesNotContain("Domain saved.", page.Markup);
+            Assert.False(page.Find("button").HasAttribute("disabled"));
+            Assert.False(context.Renderer.UnhandledException.IsCompleted);
+        }
+        finally
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                if (originalDirMode.HasValue)
+                    File.SetUnixFileMode(_folder, originalDirMode.Value);
+                if (originalMode.HasValue)
+                    File.SetUnixFileMode(SettingsPath, originalMode.Value);
+            }
+            else if (originalAttrs.HasValue)
+            {
+                File.SetAttributes(SettingsPath, originalAttrs.Value);
+            }
         }
     }
 
@@ -199,7 +372,9 @@ public sealed class SettingsFileTests : IDisposable
             await page.Find("button").ClickAsync();
 
             Assert.Contains("Setup Complete", page.Markup);
+            Assert.Contains("Enabled (SQLCipher)", page.Markup);
             Assert.Equal(["encrypt", "save"], callOrder);
+            Assert.False(File.Exists(dbPath + ".unencrypted-copy"));
 
             var protectedKey = (string?)ReadSettings()["oao"]!["DatabaseKey"];
             Assert.False(string.IsNullOrWhiteSpace(protectedKey));
@@ -212,7 +387,11 @@ public sealed class SettingsFileTests : IDisposable
         string dbPath,
         string databaseKey,
         IDataProtectionProvider? dataProtectionProvider = null,
-        SetupSettingsService? settingsService = null)
+        SetupSettingsService? settingsService = null,
+        int portStart = 9001,
+        int portEnd = 9099,
+        string domain = "",
+        string email = "")
     {
         var context = new BunitContext();
         var services = context.Services;
@@ -251,6 +430,10 @@ public sealed class SettingsFileTests : IDisposable
         var page = context.Render<Setup>();
         SetPrivateField(page.Instance, "_rootDir", Path.GetDirectoryName(dbPath)!);
         SetPrivateField(page.Instance, "_dbFileName", Path.GetFileName(dbPath));
+        SetPrivateField(page.Instance, "_portStart", portStart);
+        SetPrivateField(page.Instance, "_portEnd", portEnd);
+        SetPrivateField(page.Instance, "_domain", domain);
+        SetPrivateField(page.Instance, "_email", email);
         SetPrivateField(page.Instance, "_databaseKey", databaseKey);
         SetPrivateField(page.Instance, "_createdUser", admin);
         SetPrivateField(page.Instance, "_totpCode", "123456");
@@ -258,6 +441,66 @@ public sealed class SettingsFileTests : IDisposable
         page.Render();
 
         return (context, page);
+    }
+
+    private sealed class FaultInjectingSetupSettingsService : SetupSettingsService
+    {
+        private readonly Action<string, string, string?> _onEncrypt;
+        private readonly Action _onSave;
+        private readonly bool _failDeletePlainBackup;
+
+        public FaultInjectingSetupSettingsService(
+            IWebHostEnvironment env,
+            Microsoft.Extensions.Logging.ILogger<SetupSettingsService> logger,
+            IDataProtectionProvider dataProtection,
+            Action<string, string, string?> onEncrypt,
+            Action onSave,
+            bool failDeletePlainBackup = false)
+            : base(env, logger, dataProtection)
+        {
+            _onEncrypt = onEncrypt;
+            _onSave = onSave;
+            _failDeletePlainBackup = failDeletePlainBackup;
+        }
+
+        public override Task EncryptDatabaseAsync(string dbPath, string key, string? unlockedCopyPath = null)
+        {
+            _onEncrypt(dbPath, key, unlockedCopyPath);
+            return Task.CompletedTask;
+        }
+
+        public override Task SaveSettingsAsync(
+            string databasePath,
+            string checkpointsDir,
+            string referencesDir,
+            string outputDir,
+            int portStart,
+            int portEnd,
+            string? domain,
+            string? email,
+            string? databaseKey = null)
+        {
+            _onSave();
+            return base.SaveSettingsAsync(
+                databasePath, checkpointsDir, referencesDir, outputDir,
+                portStart, portEnd, domain, email, databaseKey);
+        }
+
+        protected override void DeleteFileCore(string path)
+        {
+            if (_failDeletePlainBackup)
+                throw new UnauthorizedAccessException("Simulated read-only delete failure");
+            base.DeleteFileCore(path);
+        }
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Messages.Add(formatter(state, exception));
     }
 
     private sealed class TrackingSetupSettingsService : SetupSettingsService

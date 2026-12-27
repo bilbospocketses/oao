@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.Extensions.Logging;
 using oao.Web.Services;
 
 namespace oao.Tests.Services;
@@ -156,5 +157,206 @@ public sealed class AtomicPersistenceTests : IDisposable
 
         Assert.Equal(updated, await File.ReadAllBytesAsync(certPath));
         Assert.Empty(Directory.GetFiles(_folder, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite)]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead)]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead)]
+    public async Task AtomicFileWriter_PreservesExistingPermissions_AndCreatesTempPrivately(UnixFileMode originalMode)
+    {
+        var targetPath = Path.Combine(_folder, $"mode-{(int)originalMode}.json");
+        await File.WriteAllTextAsync(targetPath, "{\"v\":1}");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(targetPath, originalMode);
+
+            UnixFileMode? observedTempMode = null;
+            await AtomicFileWriter.WriteAllBytesAsync(
+                targetPath,
+                Encoding.UTF8.GetBytes("{\"v\":2}"),
+                async (fs, bytes, ct) =>
+                {
+                    if (!OperatingSystem.IsWindows())
+                        observedTempMode = File.GetUnixFileMode(fs.Name);
+                    await fs.WriteAsync(bytes, ct);
+                });
+
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, observedTempMode);
+            Assert.Equal(originalMode, File.GetUnixFileMode(targetPath));
+        }
+        else
+        {
+            var info = new FileInfo(targetPath);
+            var security = info.GetAccessControl(System.Security.AccessControl.AccessControlSections.Access);
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
+            info.SetAccessControl(security);
+
+            await AtomicFileWriter.WriteAllTextAsync(targetPath, "{\"v\":2}");
+
+            var updatedSecurity = new FileInfo(targetPath).GetAccessControl(System.Security.AccessControl.AccessControlSections.Access);
+            Assert.True(updatedSecurity.AreAccessRulesProtected);
+        }
+
+        Assert.Equal("{\"v\":2}", await File.ReadAllTextAsync(targetPath));
+    }
+
+    [Fact]
+    public async Task AtomicFileWriter_UnwritableFolderWritableFile_FallsBackToInPlaceWithSingleLogLine()
+    {
+        var readOnlyDir = Path.Combine(_folder, "ro-dir");
+        Directory.CreateDirectory(readOnlyDir);
+        var targetPath = Path.Combine(readOnlyDir, "appsettings.json");
+        await File.WriteAllTextAsync(targetPath, "{\"v\":1}");
+        var logger = new ListLogger();
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(targetPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var origDirMode = File.GetUnixFileMode(readOnlyDir);
+            try
+            {
+                File.SetUnixFileMode(readOnlyDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                await AtomicFileWriter.WriteAllTextAsync(targetPath, "{\"v\":2}", logger: logger);
+                Assert.Equal("{\"v\":2}", await File.ReadAllTextAsync(targetPath));
+                Assert.Single(logger.Messages);
+                Assert.Contains("in place", logger.Messages[0], StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                File.SetUnixFileMode(readOnlyDir, origDirMode);
+            }
+        }
+        else
+        {
+            await AtomicFileWriter.WriteAllTextAsync(targetPath, "{\"v\":2}", logger: logger);
+            Assert.Equal("{\"v\":2}", await File.ReadAllTextAsync(targetPath));
+        }
+    }
+
+    [Fact]
+    public async Task AtomicFileWriter_MoveRefusedByMount_FallsBackToInPlaceWithSingleLogLine()
+    {
+        var targetPath = Path.Combine(_folder, "mounted-appsettings.json");
+        await File.WriteAllTextAsync(targetPath, "{\"v\":1}");
+        var logger = new ListLogger();
+        var moveAttempts = 0;
+
+        // EXDEV (18) on Unix, ERROR_NOT_SAME_DEVICE (0x80070011) on Windows — single-file mount refusal
+        var mountRefusalHResult = OperatingSystem.IsWindows() ? unchecked((int)0x80070011) : 18;
+
+        await AtomicFileWriter.WriteAllBytesAsync(
+            targetPath,
+            Encoding.UTF8.GetBytes("{\"v\":2}"),
+            writeAction: null,
+            logger: logger,
+            moveAction: (_, _) =>
+            {
+                moveAttempts++;
+                throw new IOException("Invalid cross-device link", mountRefusalHResult);
+            },
+            retryDelayAsync: (_, _) => Task.CompletedTask);
+
+        Assert.Equal(1, moveAttempts);
+        Assert.Equal("{\"v\":2}", await File.ReadAllTextAsync(targetPath));
+        Assert.Single(logger.Messages);
+        Assert.Contains("in place", logger.Messages[0], StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(Directory.GetFiles(_folder, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task AtomicFileWriter_MoveTransientLock_RetriesAndSucceeds()
+    {
+        var targetPath = Path.Combine(_folder, "retried.json");
+        await File.WriteAllTextAsync(targetPath, "{\"v\":1}");
+        var attempts = 0;
+        var recordedDelays = new List<int>();
+        var logger = new ListLogger();
+
+        await AtomicFileWriter.WriteAllBytesAsync(
+            targetPath,
+            Encoding.UTF8.GetBytes("{\"v\":2}"),
+            writeAction: null,
+            logger: logger,
+            moveAction: (src, dst) =>
+            {
+                attempts++;
+                if (attempts < 3)
+                    throw new IOException("Simulated antivirus lock", unchecked((int)0x80070020));
+                File.Move(src, dst, overwrite: true);
+            },
+            retryDelayAsync: (ms, _) =>
+            {
+                recordedDelays.Add(ms);
+                return Task.CompletedTask;
+            });
+
+        Assert.Equal(3, attempts);
+        Assert.Equal([40, 80], recordedDelays);
+        Assert.Equal("{\"v\":2}", await File.ReadAllTextAsync(targetPath));
+        Assert.Empty(logger.Messages);
+        Assert.Empty(Directory.GetFiles(_folder, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task AtomicFileWriter_MovePersistentLock_StopsAfterMaxAttemptsWithoutInPlaceFallback()
+    {
+        var targetPath = Path.Combine(_folder, "locked.json");
+        await File.WriteAllTextAsync(targetPath, "{\"v\":1}");
+        var attempts = 0;
+        var recordedDelays = new List<int>();
+        var logger = new ListLogger();
+
+        await Assert.ThrowsAsync<IOException>(() =>
+            AtomicFileWriter.WriteAllBytesAsync(
+                targetPath,
+                Encoding.UTF8.GetBytes("{\"v\":2}"),
+                writeAction: null,
+                logger: logger,
+                moveAction: (_, _) =>
+                {
+                    attempts++;
+                    throw new IOException("Persistent lock", unchecked((int)0x80070020));
+                },
+                retryDelayAsync: (ms, _) =>
+                {
+                    recordedDelays.Add(ms);
+                    return Task.CompletedTask;
+                }));
+
+        Assert.Equal(8, attempts);
+        Assert.Equal([40, 80, 120, 160, 200, 240, 280], recordedDelays);
+        Assert.Equal("{\"v\":1}", await File.ReadAllTextAsync(targetPath));
+        Assert.Empty(logger.Messages);
+        Assert.Empty(Directory.GetFiles(_folder, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task AtomicFileWriter_SymlinkTarget_UpdatesLinkedFileAndPreservesSymlink()
+    {
+        var realDir = Path.Combine(_folder, "real-target");
+        Directory.CreateDirectory(realDir);
+        var realPath = Path.Combine(realDir, "appsettings.real.json");
+        var linkPath = Path.Combine(_folder, "appsettings.json");
+        await File.WriteAllTextAsync(realPath, "{\"v\":1}");
+        File.CreateSymbolicLink(linkPath, realPath);
+
+        await AtomicFileWriter.WriteAllTextAsync(linkPath, "{\"v\":2}");
+
+        var resolved = File.ResolveLinkTarget(linkPath, returnFinalTarget: true);
+        Assert.NotNull(resolved);
+        Assert.Equal(Path.GetFullPath(realPath), Path.GetFullPath(resolved!.FullName));
+        Assert.Equal("{\"v\":2}", await File.ReadAllTextAsync(realPath));
+        Assert.Equal("{\"v\":2}", await File.ReadAllTextAsync(linkPath));
+    }
+
+    private sealed class ListLogger : ILogger
+    {
+        public List<string> Messages { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Messages.Add(formatter(state, exception));
     }
 }

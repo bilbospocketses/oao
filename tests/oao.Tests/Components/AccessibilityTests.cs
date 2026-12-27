@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using System.Text.RegularExpressions;
 using RegexMatch = System.Text.RegularExpressions.Match;
 using Bunit;
@@ -23,7 +25,7 @@ namespace oao.Tests.Components;
 public sealed class AccessibilityTests
 {
     private static readonly Regex FormControlRegex = new(
-        @"<(?<tag>input|select|textarea|InputText|InputSelect|InputNumber|InputCheckbox|InputTextArea|InputFile)(?=[\s/>])(?<attrs>(?:""[^""]*""|'[^']*'|[^<>])*?)/?>",
+        @"<(?<tag>input|select|textarea|InputText|InputSelect|InputNumber|InputCheckbox|InputTextArea|InputFile|InputDate|InputRadio|InputRadioGroup)(?=[\s/>])(?<attrs>(?:""[^""]*""|'[^']*'|[^<>])*?)/?>",
         RegexOptions.Compiled | RegexOptions.Singleline);
 
     private static readonly Regex LabelForRegex = new(
@@ -50,8 +52,17 @@ public sealed class AccessibilityTests
     [Fact]
     public void AllPages_EveryVisibleFormControl_HasMatchingLabelForAndUniqueId()
     {
-        var pagesDir = Path.Combine(FindRepoRoot(), "src", "oao.Web", "Components", "Pages");
-        var razorFiles = Directory.GetFiles(pagesDir, "*.razor", SearchOption.AllDirectories)
+        var componentsDir = Path.Combine(FindRepoRoot(), "src", "oao.Web", "Components");
+        var (totalControlsChecked, violations) = ScanDirectoryForFormLabelViolations(componentsDir);
+
+        Assert.True(totalControlsChecked >= 50, $"Expected at least 50 visible form controls across components, found {totalControlsChecked}.");
+        Assert.True(violations.Count == 0,
+            $"Found {violations.Count} unlabeled or improperly paired form control(s):\n" + string.Join("\n", violations));
+    }
+
+    private static (int TotalControlsChecked, List<string> Violations) ScanDirectoryForFormLabelViolations(string rootDir)
+    {
+        var razorFiles = Directory.GetFiles(rootDir, "*.razor", SearchOption.AllDirectories)
             .OrderBy(p => p, StringComparer.Ordinal)
             .ToArray();
 
@@ -62,7 +73,7 @@ public sealed class AccessibilityTests
 
         foreach (var file in razorFiles)
         {
-            var relativePath = Path.GetRelativePath(pagesDir, file).Replace('\\', '/');
+            var relativePath = Path.GetRelativePath(rootDir, file).Replace('\\', '/');
             var content = File.ReadAllText(file);
 
             var labelTargets = new HashSet<string>(StringComparer.Ordinal);
@@ -109,9 +120,7 @@ public sealed class AccessibilityTests
             }
         }
 
-        Assert.True(totalControlsChecked >= 50, $"Expected at least 50 visible form controls across pages, found {totalControlsChecked}.");
-        Assert.True(violations.Count == 0,
-            $"Found {violations.Count} unlabeled or improperly paired form control(s):\n" + string.Join("\n", violations));
+        return (totalControlsChecked, violations);
     }
 
     [Fact]
@@ -177,14 +186,234 @@ public sealed class AccessibilityTests
     }
 
     [Fact]
-    public void AppRazor_DefinesDialogFocusManagementScript()
+    public async Task ConfirmDialog_Confirm_InvokesOnConfirmBeforeClosingFocusTrap()
+    {
+        await using var context = new BunitContext();
+        context.JSInterop.Mode = JSRuntimeMode.Loose;
+
+        var events = new List<string>();
+        context.JSInterop.SetupVoid("oaoDialog.close", _ => true)
+            .SetVoidResult();
+
+        var dialog = context.Render<ConfirmDialog>(parameters => parameters
+            .Add(p => p.Title, "Remove Model")
+            .Add(p => p.Message, "Remove model?")
+            .Add(p => p.ConfirmText, "Remove")
+            .Add(p => p.OnConfirm, EventCallback.Factory.Create(this, () =>
+            {
+                var closeAlreadyCalled = context.JSInterop.Invocations.Any(i => i.Identifier == "oaoDialog.close");
+                events.Add(closeAlreadyCalled ? "close-before-confirm" : "confirm-before-close");
+            })));
+
+        await dialog.InvokeAsync(() => dialog.Instance.Show());
+        await dialog.Find("button.btn-danger").ClickAsync();
+
+        Assert.Equal(["confirm-before-close"], events);
+        Assert.Contains(context.JSInterop.Invocations, inv => inv.Identifier == "oaoDialog.close");
+    }
+
+    [Fact]
+    public async Task AppRazor_DialogFocusScript_TrapsTabIncludingDialogContainer_AndFallsBackToHeading()
     {
         var appRazorPath = Path.Combine(FindRepoRoot(), "src", "oao.Web", "Components", "App.razor");
         var source = File.ReadAllText(appRazorPath);
+        var scriptMatch = Regex.Match(source, @"<script>\s*(?<body>window\.submitSigninForm[\s\S]*?)</script>", RegexOptions.Singleline);
+        Assert.True(scriptMatch.Success, "Could not find inline dialog focus script in App.razor.");
 
-        Assert.Contains("window.oaoDialog", source, StringComparison.Ordinal);
-        Assert.Contains("document.activeElement", source, StringComparison.Ordinal);
-        Assert.Contains("Shift", source, StringComparison.OrdinalIgnoreCase);
+        var harness = """
+            const vm = require('vm');
+            const assert = require('assert');
+
+            function makeElement(tag, opts) {
+                opts = opts || {};
+                const attrs = Object.assign({}, opts.attrs || {});
+                const listeners = Object.create(null);
+                const el = {
+                    tagName: tag.toUpperCase(),
+                    isConnected: opts.isConnected !== undefined ? opts.isConnected : true,
+                    disabled: Boolean(opts.disabled),
+                    offsetParent: opts.hidden ? null : {},
+                    children: opts.children || [],
+                    focusCalled: 0,
+                    focus() {
+                        this.focusCalled++;
+                        document.activeElement = this;
+                    },
+                    addEventListener(type, fn) {
+                        listeners[type] = listeners[type] || [];
+                        listeners[type].push(fn);
+                    },
+                    removeEventListener(type, fn) {
+                        if (!listeners[type]) return;
+                        listeners[type] = listeners[type].filter(f => f !== fn);
+                    },
+                    dispatchKeyDown(key, shiftKey) {
+                        const evt = {
+                            key,
+                            shiftKey: Boolean(shiftKey),
+                            defaultPrevented: false,
+                            preventDefault() { this.defaultPrevented = true; }
+                        };
+                        for (const fn of (listeners.keydown || []).slice()) fn(evt);
+                        return evt;
+                    },
+                    contains(node) {
+                        if (node === this) return true;
+                        return this.children.some(c => c === node || (c.contains && c.contains(node)));
+                    },
+                    querySelectorAll() {
+                        return this.children.filter(c => c.focusable && !c.disabled);
+                    },
+                    hasAttribute(name) {
+                        return Object.prototype.hasOwnProperty.call(attrs, name);
+                    },
+                    setAttribute(name, value) {
+                        attrs[name] = String(value);
+                    },
+                    getAttribute(name) {
+                        return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+                    }
+                };
+                if (opts.focusable) el.focusable = true;
+                return el;
+            }
+
+            const heading = makeElement('h2');
+            const trigger = makeElement('button', { focusable: true });
+            const outside = makeElement('button', { focusable: true });
+            const cancelBtn = makeElement('button', { focusable: true });
+            const confirmBtn = makeElement('button', { focusable: true });
+            const dialogEl = makeElement('div', { children: [cancelBtn, confirmBtn] });
+
+            const document = {
+                activeElement: trigger,
+                documentElement: makeElement('html'),
+                getElementById() { return null; },
+                querySelector(sel) {
+                    if (sel.indexOf('h1') >= 0 || sel.indexOf('h2') >= 0 || sel.indexOf('h3') >= 0) return heading;
+                    return null;
+                }
+            };
+            const window = {};
+            const sandbox = { window, document };
+            vm.createContext(sandbox);
+            vm.runInContext(SCRIPT_SOURCE, sandbox);
+
+            const api = window.oaoDialog;
+            assert.ok(api, 'window.oaoDialog must be defined');
+
+            // 1. Open moves focus to initialFocusEl (cancelBtn)
+            api.open('d1', dialogEl, cancelBtn);
+            assert.strictEqual(document.activeElement, cancelBtn, 'open should focus cancelBtn');
+
+            // 2. Shift+Tab on first wraps to last
+            let evt = dialogEl.dispatchKeyDown('Tab', true);
+            assert.strictEqual(evt.defaultPrevented, true, 'Shift+Tab on first must preventDefault');
+            assert.strictEqual(document.activeElement, confirmBtn, 'Shift+Tab on first must focus last');
+
+            // 3. Tab on last wraps to first
+            evt = dialogEl.dispatchKeyDown('Tab', false);
+            assert.strictEqual(evt.defaultPrevented, true, 'Tab on last must preventDefault');
+            assert.strictEqual(document.activeElement, cancelBtn, 'Tab on last must focus first');
+
+            // 4. Tab on first (not last) does NOT trap
+            evt = dialogEl.dispatchKeyDown('Tab', false);
+            assert.strictEqual(evt.defaultPrevented, false, 'Tab on first should allow normal navigation');
+
+            // 5. M2: clicking non-focusable dialog text focuses dialogEl; Shift+Tab must stay inside dialog (go to last)
+            document.activeElement = dialogEl;
+            evt = dialogEl.dispatchKeyDown('Tab', true);
+            assert.strictEqual(evt.defaultPrevented, true, 'Shift+Tab from dialogEl must preventDefault (M2)');
+            assert.strictEqual(document.activeElement, confirmBtn, 'Shift+Tab from dialogEl must focus last button (M2)');
+
+            // 6. Focus outside dialog wraps inside on Tab and Shift+Tab
+            document.activeElement = outside;
+            evt = dialogEl.dispatchKeyDown('Tab', false);
+            assert.strictEqual(evt.defaultPrevented, true);
+            assert.strictEqual(document.activeElement, cancelBtn);
+            document.activeElement = outside;
+            evt = dialogEl.dispatchKeyDown('Tab', true);
+            assert.strictEqual(evt.defaultPrevented, true);
+            assert.strictEqual(document.activeElement, confirmBtn);
+
+            // 7. Close restores focus when trigger is connected and enabled
+            api.close('d1');
+            assert.strictEqual(document.activeElement, trigger, 'close should restore connected enabled trigger');
+
+            // 8. M3: Close focuses page heading (with tabindex=-1) when trigger was removed
+            const removedTrigger = makeElement('button', { focusable: true });
+            document.activeElement = removedTrigger;
+            api.open('d2', dialogEl, cancelBtn);
+            removedTrigger.isConnected = false;
+            api.close('d2');
+            assert.strictEqual(document.activeElement, heading, 'close must focus heading when trigger is removed (M3)');
+            assert.strictEqual(heading.getAttribute('tabindex'), '-1', 'heading must receive tabindex=-1');
+
+            // 9. M3: Close focuses page heading when trigger was disabled
+            const disabledTrigger = makeElement('button', { focusable: true });
+            document.activeElement = disabledTrigger;
+            api.open('d3', dialogEl, cancelBtn);
+            disabledTrigger.disabled = true;
+            api.close('d3');
+            assert.strictEqual(document.activeElement, heading, 'close must focus heading when trigger is disabled (M3)');
+
+            process.stdout.write('OK\n');
+            """;
+
+        var scriptJson = System.Text.Json.JsonSerializer.Serialize(scriptMatch.Groups["body"].Value);
+        var fullJs = $"const SCRIPT_SOURCE = {scriptJson};\n{harness}";
+
+        var psi = new ProcessStartInfo("node")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        using var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to start node to execute App.razor dialog script.");
+        await proc.StandardInput.WriteAsync(fullJs);
+        proc.StandardInput.Close();
+
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        var stdout = await stdoutTask;
+        var stderr = await stderrTask;
+
+        Assert.True(proc.ExitCode == 0, $"Dialog script test failed (exit {proc.ExitCode}):\nSTDOUT: {stdout}\nSTDERR: {stderr}");
+        Assert.Contains("OK", stdout);
+    }
+
+    [Fact]
+    public void FormControlLabelScanner_DetectsInputDateInputRadioInputRadioGroup_AndComponentsOutsidePages()
+    {
+        var tempRoot = Directory.CreateTempSubdirectory("oao-a11y-scan-").FullName;
+        try
+        {
+            var sharedDir = Path.Combine(tempRoot, "Shared");
+            Directory.CreateDirectory(sharedDir);
+            File.WriteAllText(
+                Path.Combine(sharedDir, "SampleForm.razor"),
+                """
+                <InputDate @bind-Value="_date" />
+                <InputRadio Value="1" />
+                <InputRadioGroup @bind-Value="_choice" />
+                """);
+
+            var (checkedCount, violations) = ScanDirectoryForFormLabelViolations(tempRoot);
+            Assert.Equal(3, checkedCount);
+            Assert.Equal(3, violations.Count);
+            Assert.Contains(violations, v => v.Contains("Shared/SampleForm.razor") && v.Contains("<InputDate>"));
+            Assert.Contains(violations, v => v.Contains("Shared/SampleForm.razor") && v.Contains("<InputRadio>"));
+            Assert.Contains(violations, v => v.Contains("Shared/SampleForm.razor") && v.Contains("<InputRadioGroup>"));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
     }
 
     [Fact]

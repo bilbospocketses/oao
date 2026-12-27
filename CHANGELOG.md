@@ -12,20 +12,30 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 - **Settings and ACME files are written safely via atomic replacement.**
   `appsettings.json` (in Setup and Admin Settings), `acme-account.json`, and
   `acme-cert.pfx` are now written to a unique temporary file in the same
-  directory, flushed to disk, and atomically moved over the target (with
-  restrictive `0600` permissions on Unix for ACME key/certificate files),
-  cleaning up the temporary file on failure so a crash or full disk cannot
-  leave a truncated file behind.
-- **Database encryption runs before the encryption key is saved.** Setup now
-  completes SQLCipher encryption before writing `oao:DatabaseKey` to
-  `appsettings.json`, so a failed encryption leaves no key behind.
+  directory, flushed to disk, and atomically moved over the target (resolving
+  symlinks first, creating the temporary file as `0600` on Unix and preserving
+  the existing file's Unix mode or Windows access list before replacement,
+  retrying transient locks with a shared bounded retry, and falling back to an
+  in-place write with a log warning only when the folder or mount refuses
+  temporary file creation or move). Admin Settings now catches and displays
+  save failures instead of failing unhandled.
+- **Database encryption runs before the encryption key is saved, with plain-copy rollback.**
+  Setup keeps an unencrypted copy beside the database until settings save
+  returns; if settings save fails, Setup moves the unencrypted copy back and
+  reports that the database is not encrypted and settings were not saved so
+  retrying works. After a successful save, Setup removes the unencrypted copy
+  and warns both on the page and in the log with its path if removal fails.
+  If encryption itself fails, Setup saves the chosen settings without the key,
+  advances to step 7, and displays the warning there.
 - **Docker model containers cap log growth.** New containers set
   `HostConfig.LogConfig` to `json-file` with `max-size=10m` and `max-file=3`;
   existing containers get it only when made again.
 - **Keyboard and screen-reader accessibility across dialogs, forms, and live panels.**
-  `ConfirmDialog` now exposes dialog ARIA attributes, traps focus while open,
-  closes on `Escape` as Cancel, and returns focus to the triggering element on
-  close; all visible form controls across pages are paired with `<label for>`
+  `ConfirmDialog` now exposes dialog ARIA attributes, traps focus while open
+  (including `Shift+Tab` after clicking non-focusable dialog text), closes on
+  `Escape` as Cancel, runs the confirm action before restoring focus, and
+  focuses the page heading if the triggering control was removed or disabled;
+  all visible form controls across components are paired with `<label for>`
   and matching `id`; toast close buttons, GPU progress bar, log output pane,
   and Generation History actions carry screen-reader names without changing
   visible page text.

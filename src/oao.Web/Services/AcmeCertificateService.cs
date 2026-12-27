@@ -206,7 +206,8 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
             await PersistAccountAsync(
                 accountPath,
                 JsonSerializer.Serialize(saved, new JsonSerializerOptions { WriteIndented = true }),
-                ct);
+                ct,
+                logger: _logger);
             _logger.LogInformation("Created new ACME account");
         }
 
@@ -330,7 +331,7 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
         var leafCert = X509Certificate2.CreateFromPem(certPem).CopyWithPrivateKey(certKey);
         var certPath = CertificatePath;
         var pfxBytes = leafCert.Export(X509ContentType.Pfx);
-        await PersistCertificateAsync(certPath, pfxBytes, ct);
+        await PersistCertificateAsync(certPath, pfxBytes, ct, logger: _logger);
 
         _certificate = X509CertificateLoader.LoadPkcs12(pfxBytes, null);
         _logger.LogInformation("ACME certificate installed for {Domain}, expires {Expiry}",
@@ -469,25 +470,29 @@ public sealed class AcmeCertificateService : IHostedService, IDisposable
         string accountPath,
         string accountJson,
         CancellationToken ct = default,
-        Func<FileStream, byte[], CancellationToken, Task>? writeAction = null) =>
+        Func<FileStream, byte[], CancellationToken, Task>? writeAction = null,
+        ILogger? logger = null) =>
         AtomicFileWriter.WriteAllBytesAsync(
             accountPath,
             Encoding.UTF8.GetBytes(accountJson),
             writeAction,
             ct,
-            SensitiveFileMode);
+            SensitiveFileMode,
+            logger);
 
     internal static Task PersistCertificateAsync(
         string certPath,
         byte[] pfxBytes,
         CancellationToken ct = default,
-        Func<FileStream, byte[], CancellationToken, Task>? writeAction = null) =>
+        Func<FileStream, byte[], CancellationToken, Task>? writeAction = null,
+        ILogger? logger = null) =>
         AtomicFileWriter.WriteAllBytesAsync(
             certPath,
             pfxBytes,
             writeAction,
             ct,
-            SensitiveFileMode);
+            SensitiveFileMode,
+            logger);
 
     // -----------------------------------------------------------------------
     //  ACME JSON Models

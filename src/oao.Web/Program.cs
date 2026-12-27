@@ -262,10 +262,8 @@ public partial class Program
     // CI intermittently fail on `File.WriteAllBytes`. Production builds this once per process.
     private static X509Certificate2 LoadOrCreateProtectionCert(string certPath)
     {
-        const int maxAttempts = 8;
-        for (var attempt = 1; ; attempt++)
-        {
-            try
+        return FileRetry.Execute(
+            () =>
             {
                 if (File.Exists(certPath))
                     return X509CertificateLoader.LoadPkcs12FromFile(certPath, null);
@@ -295,13 +293,7 @@ public partial class Program
                 }
 
                 return X509CertificateLoader.LoadPkcs12FromFile(certPath, null);
-            }
-            catch (Exception ex) when (
-                attempt < maxAttempts &&
-                ex is IOException or UnauthorizedAccessException or CryptographicException)
-            {
-                System.Threading.Thread.Sleep(40 * attempt);
-            }
-        }
+            },
+            ex => ex is IOException or UnauthorizedAccessException or CryptographicException);
     }
 }
