@@ -455,6 +455,31 @@ public sealed class DatabaseEncryptionTests : IDisposable
         Assert.False(File.Exists(orphanBase));
     }
 
+    [Theory]
+    [InlineData("-wal")]
+    [InlineData("-shm")]
+    public async Task CopyDatabaseToNewPath_SidecarAppearsAfterReservation_RefusesAndPreservesSidecarBytes(string suffix)
+    {
+        var sourcePath = Path.Combine(_folder, "copy-race-src-" + suffix.TrimStart('-') + ".db");
+        await SeedRealAppDatabaseAsync(sourcePath);
+
+        var targetBase = Path.Combine(_folder, "copy-race-target-" + suffix.TrimStart('-') + ".db");
+        var sidecarPath = targetBase + suffix;
+        var sidecarBytes = System.Text.Encoding.UTF8.GetBytes("foreign-sidecar-bytes-" + suffix + "-0123456789");
+
+        var service = CreateSettingsService();
+        service.OnAfterReserveCopyTarget = reservedPath =>
+            File.WriteAllBytes(reservedPath + suffix, sidecarBytes);
+
+        var ex = await Assert.ThrowsAsync<IOException>(
+            () => service.CopyDatabaseToNewPathAsync(sourcePath, targetBase, allowOverwriteOwnCopy: false));
+
+        Assert.Contains(sidecarPath, ex.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(targetBase), "The empty file reserved by this call must be removed.");
+        Assert.True(File.Exists(sidecarPath), "A foreign sidecar that appeared after reservation must not be deleted.");
+        Assert.Equal(sidecarBytes, await File.ReadAllBytesAsync(sidecarPath));
+    }
+
     [Fact]
     public async Task EfCoreMigrationOnEncryptedDatabase_WithoutOrWithWrongKey_TranslatesToClearFailure()
     {

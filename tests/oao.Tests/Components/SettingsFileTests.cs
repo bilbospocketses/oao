@@ -11,6 +11,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 using oao.Web;
 using oao.Web.Components.Pages;
@@ -877,6 +878,537 @@ public sealed class SettingsFileTests : IDisposable
         await using var reopened = new AppDbContext(reopenedOptions);
         var profile = await reopened.ModelProfiles.SingleAsync();
         Assert.Equal("ordinary-move-model", profile.Name);
+    }
+
+    [Fact]
+    public async Task SetupStep5_SecondOpenPageAfterFirstCompletes_IsRefusedAndLeavesSingleAdmin()
+    {
+        WriteSettings(CurrentAcme);
+        var dbDir = Path.Combine(_folder, "shared-two-tabs");
+        Directory.CreateDirectory(dbDir);
+        var dbPath = Path.Combine(dbDir, "oao.db");
+        await InitializeRealIdentityDatabaseAsync(dbPath);
+
+        var sharedSettings = new SetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            new EphemeralDataProtectionProvider());
+
+        // Both setup pages are opened while no users exist; both pass OnInitializedAsync.
+        var (context1, page1) = CreateSharedSetupPage(dbPath, sharedSettings);
+        var (context2, page2) = CreateSharedSetupPage(dbPath, sharedSettings);
+        await using (context1)
+        await using (context2)
+        {
+            Assert.Contains("Step 1 of 7", page1.Markup);
+            Assert.Contains("Step 1 of 7", page2.Markup);
+
+            AdvanceSetupToStep5(page1, dbDir, "oao.db");
+            AdvanceSetupToStep5(page2, dbDir, "oao.db");
+
+            // First page creates its administrator and completes setup through Step 7.
+            FillStep5Form(page1, "first-admin", "First Admin", "Str0ng!Pass#1");
+            await page1.Find("form").SubmitAsync();
+
+            Assert.Contains("Step 6 of 7", page1.Markup);
+            Assert.True(sharedSettings.IsInteractiveSetupInProgress);
+
+            page1.Find("#setup-totp-code").Change("123456");
+            await page1.Find("button").ClickAsync();
+
+            Assert.Contains("Setup Complete", page1.Markup);
+            Assert.False(sharedSettings.IsInteractiveSetupInProgress);
+
+            // Second pre-opened page now submits Step 5 after the mark was cleared.
+            FillStep5Form(page2, "second-admin", "Second Admin", "Str0ng!Pass#2");
+            await page2.Find("form").SubmitAsync();
+
+            Assert.Contains("Step 5 of 7", page2.Markup);
+            Assert.Contains("Setup has already been completed. Reload this page to sign in.", page2.Markup, StringComparison.Ordinal);
+            Assert.False(sharedSettings.IsInteractiveSetupInProgress);
+            Assert.False(context2.Renderer.UnhandledException.IsCompleted);
+
+            var verifyUserManager = context2.Services.GetRequiredService<UserManager<AppUser>>();
+            var users = await verifyUserManager.Users.AsNoTracking().ToListAsync();
+            var singleUser = Assert.Single(users);
+            Assert.Equal("first-admin", singleUser.UserName);
+            Assert.True(await verifyUserManager.IsInRoleAsync(singleUser, "Admin"));
+        }
+    }
+
+    [Fact]
+    public async Task SetupStep5_UserExistenceLookFails_CreatesNoUserAndReleasesMark()
+    {
+        WriteSettings(CurrentAcme);
+        var dbDir = Path.Combine(_folder, "shared-look-fails");
+        Directory.CreateDirectory(dbDir);
+        var dbPath = Path.Combine(dbDir, "oao.db");
+        await InitializeRealIdentityDatabaseAsync(dbPath);
+
+        var sharedSettings = new SetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            new EphemeralDataProtectionProvider());
+        var faults = new UserManagerFaultController();
+
+        var (context, page) = CreateSharedSetupPage(dbPath, sharedSettings, faults);
+        await using (context)
+        {
+            AdvanceSetupToStep5(page, dbDir, "oao.db");
+            faults.OnUsersAccess = () => throw new InvalidOperationException("Simulated user lookup failure");
+
+            FillStep5Form(page, "blocked-admin", "Blocked Admin", "Str0ng!Pass#1");
+            await page.Find("form").SubmitAsync();
+
+            Assert.Contains("Step 5 of 7", page.Markup);
+            Assert.Contains("alert-danger", page.Markup);
+            Assert.Equal(0, faults.CreateCalls);
+            Assert.False(sharedSettings.IsInteractiveSetupInProgress);
+            Assert.False(context.Renderer.UnhandledException.IsCompleted);
+
+            faults.OnUsersAccess = null;
+            var userManager = context.Services.GetRequiredService<UserManager<AppUser>>();
+            Assert.Empty(await userManager.Users.AsNoTracking().ToListAsync());
+        }
+    }
+
+    [Fact]
+    public async Task SetupStep5_AddToRoleRefusedOnce_DeletesUserAndSamePageRetrySucceeds()
+    {
+        WriteSettings(CurrentAcme);
+        var dbDir = Path.Combine(_folder, "shared-role-refused");
+        Directory.CreateDirectory(dbDir);
+        var dbPath = Path.Combine(dbDir, "oao.db");
+        await InitializeRealIdentityDatabaseAsync(dbPath);
+
+        var sharedSettings = new SetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            new EphemeralDataProtectionProvider());
+        var faults = new UserManagerFaultController
+        {
+            OnAddToRoleAsync = (callNumber, _, _) =>
+                callNumber == 1
+                    ? Task.FromResult<IdentityResult?>(IdentityResult.Failed(new IdentityError
+                    {
+                        Code = "RoleAssignRefused",
+                        Description = "Role assignment temporarily refused."
+                    }))
+                    : Task.FromResult<IdentityResult?>(null)
+        };
+
+        var (context, page) = CreateSharedSetupPage(dbPath, sharedSettings, faults);
+        await using (context)
+        {
+            AdvanceSetupToStep5(page, dbDir, "oao.db");
+            FillStep5Form(page, "retry-admin", "Retry Admin", "Str0ng!Pass#1");
+
+            // First press: AddToRoleAsync returns failure -> created user is deleted, mark released, error shown.
+            await page.Find("form").SubmitAsync();
+
+            Assert.Contains("Step 5 of 7", page.Markup);
+            Assert.Contains("Role assignment temporarily refused.", page.Markup, StringComparison.Ordinal);
+            Assert.False(sharedSettings.IsInteractiveSetupInProgress);
+            Assert.False(context.Renderer.UnhandledException.IsCompleted);
+            Assert.Equal(1, faults.DeleteCalls);
+
+            var userManager = context.Services.GetRequiredService<UserManager<AppUser>>();
+            Assert.Empty(await userManager.Users.AsNoTracking().ToListAsync());
+
+            // Second press on the same page succeeds and leaves one user with the Admin role.
+            await page.Find("form").SubmitAsync();
+
+            Assert.Contains("Step 6 of 7", page.Markup);
+            Assert.True(sharedSettings.IsInteractiveSetupInProgress);
+            var users = await userManager.Users.AsNoTracking().ToListAsync();
+            var singleUser = Assert.Single(users);
+            Assert.Equal("retry-admin", singleUser.UserName);
+            Assert.True(await userManager.IsInRoleAsync(singleUser, "Admin"));
+        }
+    }
+
+    [Fact]
+    public async Task SetupStep5_AddToRoleThrowsOnce_DeletesUserAndSamePageRetrySucceeds()
+    {
+        WriteSettings(CurrentAcme);
+        var dbDir = Path.Combine(_folder, "shared-role-throws");
+        Directory.CreateDirectory(dbDir);
+        var dbPath = Path.Combine(dbDir, "oao.db");
+        await InitializeRealIdentityDatabaseAsync(dbPath);
+
+        var sharedSettings = new SetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            new EphemeralDataProtectionProvider());
+        var faults = new UserManagerFaultController
+        {
+            OnAddToRoleAsync = (callNumber, _, _) =>
+                callNumber == 1
+                    ? Task.FromException<IdentityResult?>(new InvalidOperationException("Simulated role write exception"))
+                    : Task.FromResult<IdentityResult?>(null)
+        };
+
+        var (context, page) = CreateSharedSetupPage(dbPath, sharedSettings, faults);
+        await using (context)
+        {
+            AdvanceSetupToStep5(page, dbDir, "oao.db");
+            FillStep5Form(page, "throw-retry-admin", "Throw Retry Admin", "Str0ng!Pass#1");
+
+            await page.Find("form").SubmitAsync();
+
+            Assert.Contains("Step 5 of 7", page.Markup);
+            Assert.Contains("Simulated role write exception", page.Markup, StringComparison.Ordinal);
+            Assert.False(sharedSettings.IsInteractiveSetupInProgress);
+            Assert.False(context.Renderer.UnhandledException.IsCompleted);
+            Assert.Equal(1, faults.DeleteCalls);
+
+            var userManager = context.Services.GetRequiredService<UserManager<AppUser>>();
+            Assert.Empty(await userManager.Users.AsNoTracking().ToListAsync());
+
+            await page.Find("form").SubmitAsync();
+
+            Assert.Contains("Step 6 of 7", page.Markup);
+            Assert.True(sharedSettings.IsInteractiveSetupInProgress);
+            var users = await userManager.Users.AsNoTracking().ToListAsync();
+            var singleUser = Assert.Single(users);
+            Assert.Equal("throw-retry-admin", singleUser.UserName);
+            Assert.True(await userManager.IsInRoleAsync(singleUser, "Admin"));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SetupStep5_AddToRoleAndRollbackDeleteBothFail_ReportsDeleteFailureAndNamesUsername(bool deleteThrows)
+    {
+        WriteSettings(CurrentAcme);
+        var dbDir = Path.Combine(_folder, "shared-role-delete-fails-" + (deleteThrows ? "throw" : "fail"));
+        Directory.CreateDirectory(dbDir);
+        var dbPath = Path.Combine(dbDir, "oao.db");
+        await InitializeRealIdentityDatabaseAsync(dbPath);
+
+        var sharedSettings = new SetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            new EphemeralDataProtectionProvider());
+        var faults = new UserManagerFaultController
+        {
+            OnAddToRoleAsync = (_, _, _) =>
+                Task.FromResult<IdentityResult?>(IdentityResult.Failed(new IdentityError
+                {
+                    Code = "RoleFailed",
+                    Description = "Role assignment failed."
+                })),
+            OnDeleteAsync = (_, _) =>
+                deleteThrows
+                    ? Task.FromException<IdentityResult?>(new IOException("Simulated delete exception"))
+                    : Task.FromResult<IdentityResult?>(IdentityResult.Failed(new IdentityError
+                    {
+                        Code = "DeleteFailed",
+                        Description = "User deletion was rejected."
+                    }))
+        };
+
+        var (context, page) = CreateSharedSetupPage(dbPath, sharedSettings, faults);
+        await using (context)
+        {
+            AdvanceSetupToStep5(page, dbDir, "oao.db");
+            FillStep5Form(page, "orphan-admin", "Orphan Admin", "Str0ng!Pass#1");
+
+            await page.Find("form").SubmitAsync();
+
+            Assert.Contains("Step 5 of 7", page.Markup);
+            Assert.Contains("orphan-admin", page.Markup, StringComparison.Ordinal);
+            Assert.Contains("delete", page.Markup, StringComparison.OrdinalIgnoreCase);
+            Assert.False(sharedSettings.IsInteractiveSetupInProgress);
+            Assert.False(context.Renderer.UnhandledException.IsCompleted);
+        }
+    }
+
+    [Fact]
+    public async Task SetupStep5_AuthenticatorSetupFailsOnce_SecondPressReachesStep6WithSameUserAndUnbrokenMark()
+    {
+        WriteSettings(CurrentAcme);
+        var dbDir = Path.Combine(_folder, "shared-totp-fails-once");
+        Directory.CreateDirectory(dbDir);
+        var dbPath = Path.Combine(dbDir, "oao.db");
+        await InitializeRealIdentityDatabaseAsync(dbPath);
+
+        var sharedSettings = new SetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            new EphemeralDataProtectionProvider());
+        var faults = new UserManagerFaultController();
+
+        var totpCalls = 0;
+        var seenUserIds = new List<string>();
+        var markStatesDuringTotp = new List<bool>();
+        var totpMock = new Mock<ITotpService>();
+        totpMock
+            .Setup(t => t.GenerateSetupInfoAsync(It.IsAny<AppUser>(), It.IsAny<string>()))
+            .ReturnsAsync((AppUser user, string _) =>
+            {
+                totpCalls++;
+                seenUserIds.Add(user.Id);
+                markStatesDuringTotp.Add(sharedSettings.IsInteractiveSetupInProgress);
+                if (totpCalls == 1)
+                    throw new InvalidOperationException("Simulated authenticator setup failure");
+                return ("MANUALKEY123", "data:image/png;base64,AA==");
+            });
+        totpMock.Setup(t => t.VerifyCodeAsync(It.IsAny<AppUser>(), It.IsAny<string>())).ReturnsAsync(true);
+
+        var (context, page) = CreateSharedSetupPage(dbPath, sharedSettings, faults, totpMock.Object);
+        await using (context)
+        {
+            AdvanceSetupToStep5(page, dbDir, "oao.db");
+            FillStep5Form(page, "totp-retry-admin", "TOTP Retry Admin", "Str0ng!Pass#1");
+
+            // First press: user is created and given Admin role, then GenerateSetupInfoAsync fails.
+            await page.Find("form").SubmitAsync();
+
+            Assert.Contains("Step 5 of 7", page.Markup);
+            Assert.Contains("Simulated authenticator setup failure", page.Markup, StringComparison.Ordinal);
+            Assert.True(sharedSettings.IsInteractiveSetupInProgress, "Interactive setup mark must stay held.");
+            Assert.False(page.Find("button[type='submit']").HasAttribute("disabled"));
+            Assert.False(context.Renderer.UnhandledException.IsCompleted);
+
+            // Second press: reuses the already-created user without creating another or releasing the mark.
+            await page.Find("form").SubmitAsync();
+
+            Assert.Contains("Step 6 of 7", page.Markup);
+            Assert.True(sharedSettings.IsInteractiveSetupInProgress, "Interactive setup mark must still be held at Step 6.");
+            Assert.Equal(1, faults.CreateCalls);
+            Assert.Equal(1, faults.AddToRoleCalls);
+            Assert.Equal(2, totpCalls);
+            Assert.Equal([true, true], markStatesDuringTotp);
+            Assert.Equal(seenUserIds[0], seenUserIds[1]);
+
+            var userManager = context.Services.GetRequiredService<UserManager<AppUser>>();
+            var users = await userManager.Users.AsNoTracking().ToListAsync();
+            var singleUser = Assert.Single(users);
+            Assert.Equal("totp-retry-admin", singleUser.UserName);
+            Assert.Equal(seenUserIds[0], singleUser.Id);
+            Assert.True(await userManager.IsInRoleAsync(singleUser, "Admin"));
+        }
+    }
+
+    [Fact]
+    public async Task SetupStep5_TwoPressesAtOnce_DisablesButtonCreatesOneUserAndKeepsMarkHeld()
+    {
+        WriteSettings(CurrentAcme);
+        var dbDir = Path.Combine(_folder, "shared-double-press");
+        Directory.CreateDirectory(dbDir);
+        var dbPath = Path.Combine(dbDir, "oao.db");
+        await InitializeRealIdentityDatabaseAsync(dbPath);
+
+        var sharedSettings = new SetupSettingsService(
+            CreateEnvironment(),
+            NullLogger<SetupSettingsService>.Instance,
+            new EphemeralDataProtectionProvider());
+
+        var firstCreateEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstCreate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var faults = new UserManagerFaultController
+        {
+            OnBeforeCreateAsync = async (callNumber, _) =>
+            {
+                if (callNumber == 1)
+                {
+                    firstCreateEntered.TrySetResult();
+                    await releaseFirstCreate.Task;
+                }
+            }
+        };
+
+        var (context, page) = CreateSharedSetupPage(dbPath, sharedSettings, faults);
+        await using (context)
+        {
+            AdvanceSetupToStep5(page, dbDir, "oao.db");
+            FillStep5Form(page, "single-press-admin", "Single Press Admin", "Str0ng!Pass#1");
+
+            // Start first submit and wait until CreateAsync is in-flight.
+            var firstSubmit = page.Find("form").SubmitAsync();
+            await firstCreateEntered.Task;
+
+            // While CreateAdmin is working, the submit button must be disabled and the mark held.
+            Assert.True(page.Find("button[type='submit']").HasAttribute("disabled"));
+            Assert.True(sharedSettings.IsInteractiveSetupInProgress);
+
+            // Second submit arrives before the first finishes: must be a no-op and must not release the mark.
+            await page.Find("form").SubmitAsync();
+            Assert.Equal(1, faults.CreateCalls);
+            Assert.True(sharedSettings.IsInteractiveSetupInProgress);
+
+            releaseFirstCreate.TrySetResult();
+            await firstSubmit;
+
+            Assert.Contains("Step 6 of 7", page.Markup);
+            Assert.Equal(1, faults.CreateCalls);
+            Assert.Equal(1, faults.AddToRoleCalls);
+            Assert.True(sharedSettings.IsInteractiveSetupInProgress);
+            Assert.False(page.Find("button").HasAttribute("disabled"));
+
+            var userManager = context.Services.GetRequiredService<UserManager<AppUser>>();
+            var users = await userManager.Users.AsNoTracking().ToListAsync();
+            var singleUser = Assert.Single(users);
+            Assert.Equal("single-press-admin", singleUser.UserName);
+            Assert.True(await userManager.IsInRoleAsync(singleUser, "Admin"));
+        }
+    }
+
+    private async Task InitializeRealIdentityDatabaseAsync(string dbPath)
+    {
+        var services = new ServiceCollection();
+        services.AddDbContext<AppDbContext>(o =>
+            o.UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, password: null, pooling: false)));
+        services.AddIdentityCore<AppUser>()
+            .AddRoles<IdentityRole>()
+            .AddEntityFrameworkStores<AppDbContext>();
+        services.AddLogging();
+
+        await using var sp = services.BuildServiceProvider();
+        var db = sp.GetRequiredService<AppDbContext>();
+        await db.Database.MigrateAsync();
+        var roleMgr = sp.GetRequiredService<RoleManager<IdentityRole>>();
+        if (!await roleMgr.RoleExistsAsync("Admin"))
+            Assert.True((await roleMgr.CreateAsync(new IdentityRole("Admin"))).Succeeded);
+        SqliteConnection.ClearAllPools();
+    }
+
+    private (BunitContext Context, IRenderedComponent<Setup> Page) CreateSharedSetupPage(
+        string dbPath,
+        SetupSettingsService sharedSettings,
+        UserManagerFaultController? faults = null,
+        ITotpService? totpService = null)
+    {
+        var context = new BunitContext();
+        var services = context.Services;
+        services.AddDbContext<AppDbContext>(o =>
+            o.UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(dbPath, password: null, pooling: false)));
+        services.AddSingleton(faults ?? new UserManagerFaultController());
+        services.AddIdentityCore<AppUser>()
+            .AddRoles<IdentityRole>()
+            .AddEntityFrameworkStores<AppDbContext>()
+            .AddUserManager<FaultInjectingUserManager>();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Default"] = $"Data Source={dbPath}"
+            })
+            .Build());
+        services.AddSingleton(CreateEnvironment());
+
+        if (totpService is null)
+        {
+            var totp = new Mock<ITotpService>();
+            totp.Setup(t => t.GenerateSetupInfoAsync(It.IsAny<AppUser>(), It.IsAny<string>()))
+                .ReturnsAsync(("MANUALKEY123", "data:image/png;base64,AA=="));
+            totp.Setup(t => t.VerifyCodeAsync(It.IsAny<AppUser>(), It.IsAny<string>())).ReturnsAsync(true);
+            totpService = totp.Object;
+        }
+
+        services.AddSingleton(totpService);
+        services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+        services.AddSingleton<SetupDownloadService>();
+        services.AddSingleton(sharedSettings);
+
+        var page = context.Render<Setup>();
+        return (context, page);
+    }
+
+    private static void AdvanceSetupToStep5(IRenderedComponent<Setup> page, string rootDir, string dbFileName)
+    {
+        SetPrivateField(page.Instance, "_rootDir", rootDir);
+        SetPrivateField(page.Instance, "_dbFileName", dbFileName);
+        SetPrivateField(page.Instance, "_step", 5);
+        page.Render();
+    }
+
+    private static void FillStep5Form(
+        IRenderedComponent<Setup> page,
+        string username,
+        string displayName,
+        string password)
+    {
+        page.Find("#setup-admin-username").Change(username);
+        page.Find("#setup-admin-display-name").Change(displayName);
+        page.Find("#setup-admin-password").Change(password);
+        page.Find("#setup-admin-confirm-password").Change(password);
+    }
+
+    private sealed class UserManagerFaultController
+    {
+        public int CreateCalls { get; set; }
+        public int AddToRoleCalls { get; set; }
+        public int DeleteCalls { get; set; }
+        public Action? OnUsersAccess { get; set; }
+        public Func<int, AppUser, Task>? OnBeforeCreateAsync { get; set; }
+        public Func<int, AppUser, string, Task<IdentityResult?>>? OnAddToRoleAsync { get; set; }
+        public Func<int, AppUser, Task<IdentityResult?>>? OnDeleteAsync { get; set; }
+    }
+
+    private sealed class FaultInjectingUserManager : UserManager<AppUser>
+    {
+        private readonly UserManagerFaultController _faults;
+
+        public FaultInjectingUserManager(
+            IUserStore<AppUser> store,
+            IOptions<IdentityOptions> optionsAccessor,
+            IPasswordHasher<AppUser> passwordHasher,
+            IEnumerable<IUserValidator<AppUser>> userValidators,
+            IEnumerable<IPasswordValidator<AppUser>> passwordValidators,
+            ILookupNormalizer keyNormalizer,
+            IdentityErrorDescriber errors,
+            IServiceProvider services,
+            ILogger<UserManager<AppUser>> logger,
+            UserManagerFaultController faults)
+            : base(store, optionsAccessor, passwordHasher, userValidators, passwordValidators, keyNormalizer, errors, services, logger)
+        {
+            _faults = faults;
+        }
+
+        public override IQueryable<AppUser> Users
+        {
+            get
+            {
+                _faults.OnUsersAccess?.Invoke();
+                return base.Users;
+            }
+        }
+
+        public override async Task<IdentityResult> CreateAsync(AppUser user, string password)
+        {
+            var call = ++_faults.CreateCalls;
+            if (_faults.OnBeforeCreateAsync is not null)
+                await _faults.OnBeforeCreateAsync(call, user);
+            return await base.CreateAsync(user, password);
+        }
+
+        public override async Task<IdentityResult> AddToRoleAsync(AppUser user, string role)
+        {
+            var call = ++_faults.AddToRoleCalls;
+            if (_faults.OnAddToRoleAsync is not null)
+            {
+                var overrideResult = await _faults.OnAddToRoleAsync(call, user, role);
+                if (overrideResult is not null)
+                    return overrideResult;
+            }
+
+            return await base.AddToRoleAsync(user, role);
+        }
+
+        public override async Task<IdentityResult> DeleteAsync(AppUser user)
+        {
+            var call = ++_faults.DeleteCalls;
+            if (_faults.OnDeleteAsync is not null)
+            {
+                var overrideResult = await _faults.OnDeleteAsync(call, user);
+                if (overrideResult is not null)
+                    return overrideResult;
+            }
+
+            return await base.DeleteAsync(user);
+        }
     }
 
     private async Task<(BunitContext Context, IRenderedComponent<Setup> Page)> CreateSetupAtStep6Async(

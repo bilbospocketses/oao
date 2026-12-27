@@ -9,6 +9,7 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 ## [Unreleased]
 
 ### Fixed (2026-12-27)
+- **A setup page left open can no longer create a second administrator.** Before creating the administrator account, Setup checks the database again and refuses if a user already exists, showing `"Setup has already been completed. Reload this page to sign in."`
 - **Setup copies and encrypts the database with SQLite's online backup interface so committed WAL data is never lost.**
   Moving the database to a new location and making the plain backup before
   encryption now use `SqliteConnection.BackupDatabase` instead of copying files

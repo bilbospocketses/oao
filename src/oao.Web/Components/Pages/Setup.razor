@@ -283,7 +283,9 @@
                         <label for="setup-admin-confirm-password" class="form-label">Confirm Password</label>
                         <InputText id="setup-admin-confirm-password" @bind-Value="_adminModel.ConfirmPassword" type="password" class="form-control border-secondary" />
                     </div>
-                    <button type="submit" class="btn btn-primary w-100">Next</button>
+                    <button type="submit" class="btn btn-primary w-100" disabled="@_loading">
+                        @(_loading ? "Creating admin..." : "Next")
+                    </button>
                 </EditForm>
             }
             else if (_step == 6)
@@ -693,59 +695,160 @@
 
     private async Task CreateAdmin()
     {
-        _error = null;
-
-        if (string.IsNullOrWhiteSpace(_adminModel.Username))
-        { _error = "Username is required."; return; }
-        if (string.IsNullOrWhiteSpace(_adminModel.DisplayName))
-        { _error = "Display name is required."; return; }
-        if (_adminModel.Password != _adminModel.ConfirmPassword)
-        { _error = "Passwords do not match."; return; }
-
-        if (!_ownsInteractiveSetup && !SettingsSvc.TryBeginInteractiveSetup())
-        {
-            _error = "Setup is already in progress in another session.";
+        if (_loading)
             return;
-        }
 
-        _ownsInteractiveSetup = true;
-
-        var user = new AppUser
-        {
-            UserName = _adminModel.Username,
-            DisplayName = _adminModel.DisplayName,
-            MustChangePassword = false,
-            MustSetupTotp = true,
-            CreatedAt = DateTimeOffset.UtcNow
-        };
-
+        _error = null;
+        _loading = true;
         try
         {
-            var result = await UserManager.CreateAsync(user, _adminModel.Password);
+            if (_createdUser is not null)
+            {
+                _adminModel.Username = _createdUser.UserName ?? _adminModel.Username;
+                await LoadTotpSetupAsync(_createdUser);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(_adminModel.Username))
+            { _error = "Username is required."; return; }
+            if (string.IsNullOrWhiteSpace(_adminModel.DisplayName))
+            { _error = "Display name is required."; return; }
+            if (_adminModel.Password != _adminModel.ConfirmPassword)
+            { _error = "Passwords do not match."; return; }
+
+            if (!_ownsInteractiveSetup && !SettingsSvc.TryBeginInteractiveSetup())
+            {
+                _error = "Setup is already in progress in another session.";
+                return;
+            }
+
+            _ownsInteractiveSetup = true;
+
+            bool anyUsersExist;
+            try
+            {
+                anyUsersExist = await UserManager.Users.AnyAsync();
+            }
+            catch (Exception ex)
+            {
+                ReleaseInteractiveSetup();
+                _error = $"Could not verify setup status: {ex.Message}";
+                return;
+            }
+
+            if (anyUsersExist)
+            {
+                ReleaseInteractiveSetup();
+                _error = "Setup has already been completed. Reload this page to sign in.";
+                return;
+            }
+
+            var user = new AppUser
+            {
+                UserName = _adminModel.Username,
+                DisplayName = _adminModel.DisplayName,
+                MustChangePassword = false,
+                MustSetupTotp = true,
+                CreatedAt = DateTimeOffset.UtcNow
+            };
+
+            IdentityResult result;
+            try
+            {
+                result = await UserManager.CreateAsync(user, _adminModel.Password);
+            }
+            catch (Exception ex)
+            {
+                ReleaseInteractiveSetup();
+                _error = $"Failed to create administrator account: {ex.Message}";
+                return;
+            }
+
             if (!result.Succeeded)
             {
-                SettingsSvc.EndInteractiveSetup();
-                _ownsInteractiveSetup = false;
+                ReleaseInteractiveSetup();
                 _error = string.Join(" ", result.Errors.Select(e => e.Description));
                 return;
             }
 
-            await UserManager.AddToRoleAsync(user, "Admin");
+            IdentityResult roleResult;
+            try
+            {
+                roleResult = await UserManager.AddToRoleAsync(user, "Admin");
+            }
+            catch (Exception ex)
+            {
+                await RollbackCreatedAdminAsync(user, ex.Message);
+                return;
+            }
+
+            if (!roleResult.Succeeded)
+            {
+                var roleError = string.Join(" ", roleResult.Errors.Select(e => e.Description));
+                await RollbackCreatedAdminAsync(user, roleError);
+                return;
+            }
+
             _createdUser = user;
 
+            await LoadTotpSetupAsync(user);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadTotpSetupAsync(AppUser user)
+    {
+        try
+        {
             var (manualKey, qrDataUri) = await TotpService.GenerateSetupInfoAsync(user, "Open Audio Orchestrator");
             _manualKey = manualKey;
             _qrDataUri = qrDataUri;
             _step = 6;
         }
-        catch
+        catch (Exception ex)
         {
-            if (_createdUser is null)
+            _error = $"Failed to generate authenticator setup information: {ex.Message}";
+        }
+    }
+
+    private async Task RollbackCreatedAdminAsync(AppUser user, string roleFailureDetail)
+    {
+        var roleMessage = string.IsNullOrWhiteSpace(roleFailureDetail)
+            ? "Failed to assign the Admin role."
+            : $"Failed to assign the Admin role: {roleFailureDetail.TrimEnd('.')}.";
+
+        string? deleteFailure = null;
+        try
+        {
+            var deleteResult = await UserManager.DeleteAsync(user);
+            if (!deleteResult.Succeeded)
             {
-                SettingsSvc.EndInteractiveSetup();
-                _ownsInteractiveSetup = false;
+                deleteFailure = string.Join(" ", deleteResult.Errors.Select(e => e.Description));
+                if (string.IsNullOrWhiteSpace(deleteFailure))
+                    deleteFailure = "unknown error";
             }
-            throw;
+        }
+        catch (Exception deleteEx)
+        {
+            deleteFailure = deleteEx.Message;
+        }
+
+        ReleaseInteractiveSetup();
+
+        _error = deleteFailure is not null
+            ? $"{roleMessage} Could not delete the created user '{user.UserName}': {deleteFailure}"
+            : roleMessage;
+    }
+
+    private void ReleaseInteractiveSetup()
+    {
+        if (_ownsInteractiveSetup)
+        {
+            SettingsSvc.EndInteractiveSetup();
+            _ownsInteractiveSetup = false;
         }
     }
 

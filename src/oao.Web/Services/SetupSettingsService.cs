@@ -25,6 +25,8 @@ public class SetupSettingsService
         OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
     private int _interactiveSetupInProgress;
 
+    internal Action<string>? OnAfterReserveCopyTarget { get; set; }
+
     public SetupSettingsService(
         IWebHostEnvironment env,
         ILogger<SetupSettingsService> logger,
@@ -219,6 +221,7 @@ public class SetupSettingsService
                 Directory.CreateDirectory(targetDir);
 
             var createdTarget = false;
+            var backupStarted = false;
             try
             {
                 // Atomically reserve the destination (O_CREAT | O_EXCL) with mode 0600 on Unix
@@ -226,18 +229,23 @@ public class SetupSettingsService
                 CreatePrivateEmptyFile(fullTarget, FileMode.CreateNew);
                 createdTarget = true;
 
+                OnAfterReserveCopyTarget?.Invoke(fullTarget);
+
                 foreach (var sidecar in new[] { fullTarget + "-wal", fullTarget + "-shm" })
                 {
                     if (PathExistsOrIsLink(sidecar))
                         throw new IOException(FormatOccupiedDestinationMessage(sidecar));
                 }
 
+                backupStarted = true;
                 await BackupDatabaseIntoExistingFileAsync(fullSource, fullTarget);
             }
             catch
             {
-                if (createdTarget)
+                if (backupStarted)
                     TryDeleteFileAndSidecarsQuietly(fullTarget);
+                else if (createdTarget)
+                    TryDeleteQuietly(fullTarget);
                 throw;
             }
 
