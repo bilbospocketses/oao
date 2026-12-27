@@ -44,33 +44,33 @@
             <DataAnnotationsValidator />
 
             <div class="mb-3">
-                <label class="form-label">Model Name</label>
-                <InputText class="form-control" @bind-Value="_form.Name" placeholder="e.g. narrator-v2" />
+                <label for="deploy-model-name" class="form-label">Model Name</label>
+                <InputText id="deploy-model-name" class="form-control" @bind-Value="_form.Name" placeholder="e.g. narrator-v2" />
                 <ValidationMessage For="() => _form.Name" />
             </div>
 
             <div class="mb-3">
-                <label class="form-label">Checkpoint Path</label>
-                <InputText class="form-control" @bind-Value="_form.CheckpointPath" />
+                <label for="deploy-checkpoint-path" class="form-label">Checkpoint Path</label>
+                <InputText id="deploy-checkpoint-path" class="form-control" @bind-Value="_form.CheckpointPath" />
                 <small class="text-muted">Must contain model checkpoint files</small>
                 <ValidationMessage For="() => _form.CheckpointPath" />
             </div>
 
             <div class="mb-3">
-                <label class="form-label">Image Tag</label>
-                <InputText class="form-control" @bind-Value="_form.ImageTag" />
+                <label for="deploy-image-tag" class="form-label">Image Tag</label>
+                <InputText id="deploy-image-tag" class="form-control" @bind-Value="_form.ImageTag" />
             </div>
 
             <div class="mb-3">
-                <label class="form-label">VRAM Config (optional)</label>
-                <InputText class="form-control" @bind-Value="_form.CudaAllocConf"
+                <label for="deploy-cuda-alloc-conf" class="form-label">VRAM Config (optional)</label>
+                <InputText id="deploy-cuda-alloc-conf" class="form-control" @bind-Value="_form.CudaAllocConf"
                            placeholder="max_split_size_mb:512" />
                 <small class="text-muted">Sets PYTORCH_CUDA_ALLOC_CONF</small>
             </div>
 
             <div class="mb-3 form-check">
-                <InputCheckbox class="form-check-input" @bind-Value="_form.EnableHalf" />
-                <label class="form-check-label">Enable FP16 (--half)</label>
+                <InputCheckbox id="deploy-enable-half" class="form-check-input" @bind-Value="_form.EnableHalf" />
+                <label for="deploy-enable-half" class="form-check-label">Enable FP16 (--half)</label>
                 <small class="text-muted d-block">Recommended for ≤20GB VRAM</small>
             </div>
 

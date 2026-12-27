@@ -24,8 +24,8 @@
 
             <EditForm Model="_model" OnValidSubmit="HandleVerify" FormName="totp">
                 <div class="mb-3">
-                    <label class="form-label">Code</label>
-                    <InputText @bind-Value="_model.Code" class="form-control border-secondary text-center"
+                    <label for="login-totp-code" class="form-label">Code</label>
+                    <InputText id="login-totp-code" @bind-Value="_model.Code" class="form-control border-secondary text-center"
                                maxlength="6" autocomplete="one-time-code" />
                 </div>
                 <button type="submit" class="btn btn-primary w-100" disabled="@(_loading || _expired)">

@@ -31,13 +31,13 @@
                 <img src="@_qrDataUri" alt="TOTP QR Code" style="width: 200px; height: 200px;" />
             </div>
             <div class="mb-3">
-                <label class="form-label">Manual Key</label>
-                <input type="text" readonly class="form-control border-secondary text-center" value="@_manualKey" />
+                <label for="account-totp-manual-key" class="form-label">Manual Key</label>
+                <input id="account-totp-manual-key" type="text" readonly class="form-control border-secondary text-center" value="@_manualKey" />
             </div>
 
             <div class="mb-3">
-                <label class="form-label">Enter 6-digit code to verify</label>
-                <InputText @bind-Value="_code" class="form-control border-secondary text-center" maxlength="6" />
+                <label for="account-totp-verify-code" class="form-label">Enter 6-digit code to verify</label>
+                <InputText id="account-totp-verify-code" @bind-Value="_code" class="form-control border-secondary text-center" maxlength="6" />
             </div>
             <button class="btn btn-primary" @onclick="VerifyAndEnable" disabled="@_loading">
                 @(_loading ? "Verifying..." : "Enable TOTP")

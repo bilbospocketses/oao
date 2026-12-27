@@ -74,30 +74,30 @@
                             <h5 class="card-title">Add Reference Voice</h5>
 
                             <div class="mb-3">
-                                <label class="form-label">Display Name</label>
-                                <input class="form-control" @bind="_addDisplayName" placeholder="e.g. Narrator" />
+                                <label for="voice-add-display-name" class="form-label">Display Name</label>
+                                <input id="voice-add-display-name" class="form-control" @bind="_addDisplayName" placeholder="e.g. Narrator" />
                             </div>
 
                             <div class="mb-3">
-                                <label class="form-label">Voice ID</label>
-                                <input class="form-control" @bind="_addVoiceId" placeholder="e.g. narrator (alphanumeric, hyphens)" />
+                                <label for="voice-add-id" class="form-label">Voice ID</label>
+                                <input id="voice-add-id" class="form-control" @bind="_addVoiceId" placeholder="e.g. narrator (alphanumeric, hyphens)" />
                                 <small class="text-muted">Used as directory name and API reference ID</small>
                             </div>
 
                             <div class="mb-3">
-                                <label class="form-label">Audio File (.wav)</label>
-                                <InputFile class="form-control" OnChange="HandleFileUpload" accept=".wav" />
+                                <label for="voice-add-audio-file" class="form-label">Audio File (.wav)</label>
+                                <InputFile id="voice-add-audio-file" class="form-control" OnChange="HandleFileUpload" accept=".wav" />
                             </div>
 
                             <div class="mb-3">
-                                <label class="form-label">Transcript Text</label>
-                                <textarea class="form-control" @bind="_addTranscript" rows="3"
+                                <label for="voice-add-transcript" class="form-label">Transcript Text</label>
+                                <textarea id="voice-add-transcript" class="form-control" @bind="_addTranscript" rows="3"
                                           placeholder="Exact text spoken in the audio file"></textarea>
                             </div>
 
                             <div class="mb-3">
-                                <label class="form-label">Tags (optional)</label>
-                                <input class="form-control" @bind="_addTags" placeholder="e.g. male,english,narrator" />
+                                <label for="voice-add-tags" class="form-label">Tags (optional)</label>
+                                <input id="voice-add-tags" class="form-control" @bind="_addTags" placeholder="e.g. male,english,narrator" />
                             </div>
 
                             @if (!string.IsNullOrEmpty(_error))
@@ -119,18 +119,18 @@
                             <h5 class="card-title">Edit: @_editingVoice.VoiceId</h5>
 
                             <div class="mb-3">
-                                <label class="form-label">Display Name</label>
-                                <input class="form-control" @bind="_editDisplayName" />
+                                <label for="voice-edit-display-name" class="form-label">Display Name</label>
+                                <input id="voice-edit-display-name" class="form-control" @bind="_editDisplayName" />
                             </div>
 
                             <div class="mb-3">
-                                <label class="form-label">Transcript</label>
-                                <textarea class="form-control" @bind="_editTranscript" rows="3"></textarea>
+                                <label for="voice-edit-transcript" class="form-label">Transcript</label>
+                                <textarea id="voice-edit-transcript" class="form-control" @bind="_editTranscript" rows="3"></textarea>
                             </div>
 
                             <div class="mb-3">
-                                <label class="form-label">Tags</label>
-                                <input class="form-control" @bind="_editTags" />
+                                <label for="voice-edit-tags" class="form-label">Tags</label>
+                                <input id="voice-edit-tags" class="form-control" @bind="_editTags" />
                             </div>
 
                             <button class="btn btn-primary w-100" @onclick="SaveEdit">Save</button>

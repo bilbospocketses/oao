@@ -22,6 +22,13 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 - **Docker model containers cap log growth.** New containers set
   `HostConfig.LogConfig` to `json-file` with `max-size=10m` and `max-file=3`;
   existing containers get it only when made again.
+- **Keyboard and screen-reader accessibility across dialogs, forms, and live panels.**
+  `ConfirmDialog` now exposes dialog ARIA attributes, traps focus while open,
+  closes on `Escape` as Cancel, and returns focus to the triggering element on
+  close; all visible form controls across pages are paired with `<label for>`
+  and matching `id`; toast close buttons, GPU progress bar, log output pane,
+  and Generation History actions carry screen-reader names without changing
+  visible page text.
 
 ### Changed (2026-12-26)
 - **The dashboard's actions are for admins.** Start, Stop and Remove, and the

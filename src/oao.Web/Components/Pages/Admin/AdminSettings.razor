@@ -23,8 +23,8 @@
                 <h5>HTTPS / Domain</h5>
                 <p class="text-muted">Configure a fully qualified domain name for automatic Let's Encrypt HTTPS. Changes require an application restart.</p>
                 <div class="mb-3">
-                    <label class="form-label">FQDN</label>
-                    <InputText @bind-Value="_fqdn" class="form-control border-secondary"
+                    <label for="admin-settings-fqdn" class="form-label">FQDN</label>
+                    <InputText id="admin-settings-fqdn" @bind-Value="_fqdn" class="form-control border-secondary"
                                placeholder="e.g. oao.example.com" />
                 </div>
                 <button class="btn btn-primary" @onclick="SaveFqdn" disabled="@_loading">

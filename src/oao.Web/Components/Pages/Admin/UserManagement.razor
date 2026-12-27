@@ -63,20 +63,20 @@
                 <div class="card-body">
                     <h5>Create User</h5>
                     <div class="mb-2">
-                        <label class="form-label">Username</label>
-                        <InputText @bind-Value="_createModel.Username" class="form-control border-secondary" />
+                        <label for="user-create-username" class="form-label">Username</label>
+                        <InputText id="user-create-username" @bind-Value="_createModel.Username" class="form-control border-secondary" />
                     </div>
                     <div class="mb-2">
-                        <label class="form-label">Display Name</label>
-                        <InputText @bind-Value="_createModel.DisplayName" class="form-control border-secondary" />
+                        <label for="user-create-display-name" class="form-label">Display Name</label>
+                        <InputText id="user-create-display-name" @bind-Value="_createModel.DisplayName" class="form-control border-secondary" />
                     </div>
                     <div class="mb-2">
-                        <label class="form-label">Temporary Password</label>
-                        <InputText @bind-Value="_createModel.Password" type="password" class="form-control border-secondary" />
+                        <label for="user-create-password" class="form-label">Temporary Password</label>
+                        <InputText id="user-create-password" @bind-Value="_createModel.Password" type="password" class="form-control border-secondary" />
                     </div>
                     <div class="mb-2">
-                        <label class="form-label">Role</label>
-                        <InputSelect @bind-Value="_createModel.Role" class="form-select border-secondary">
+                        <label for="user-create-role" class="form-label">Role</label>
+                        <InputSelect id="user-create-role" @bind-Value="_createModel.Role" class="form-select border-secondary">
                             <option value="User">User</option>
                             <option value="Admin">Admin</option>
                         </InputSelect>
@@ -92,12 +92,12 @@
                 <div class="card-body">
                     <h5>Edit: @_editUser.UserName</h5>
                     <div class="mb-2">
-                        <label class="form-label">Display Name</label>
-                        <InputText @bind-Value="_editDisplayName" class="form-control border-secondary" />
+                        <label for="user-edit-display-name" class="form-label">Display Name</label>
+                        <InputText id="user-edit-display-name" @bind-Value="_editDisplayName" class="form-control border-secondary" />
                     </div>
                     <div class="mb-2">
-                        <label class="form-label">Role</label>
-                        <InputSelect @bind-Value="_editRole" class="form-select border-secondary">
+                        <label for="user-edit-role" class="form-label">Role</label>
+                        <InputSelect id="user-edit-role" @bind-Value="_editRole" class="form-select border-secondary">
                             <option value="User">User</option>
                             <option value="Admin">Admin</option>
                         </InputSelect>
@@ -113,8 +113,8 @@
                 <div class="card-body">
                     <h5>Reset Password: @_resetUser.UserName</h5>
                     <div class="mb-2">
-                        <label class="form-label">New Temporary Password</label>
-                        <InputText @bind-Value="_resetPassword" type="password" class="form-control border-secondary" />
+                        <label for="user-reset-password" class="form-label">New Temporary Password</label>
+                        <InputText id="user-reset-password" @bind-Value="_resetPassword" type="password" class="form-control border-secondary" />
                     </div>
                     <button class="btn btn-warning" @onclick="ResetPassword">Reset</button>
                     <button class="btn btn-secondary" @onclick="() => _resetUser = null">Cancel</button>

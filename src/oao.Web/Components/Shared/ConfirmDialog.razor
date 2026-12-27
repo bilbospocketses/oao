@@ -1,17 +1,27 @@
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
 @if (IsVisible)
 {
-    <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.5);">
+    <div @ref="_dialogRef"
+         class="modal fade show d-block"
+         tabindex="-1"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="@_titleId"
+         @onkeydown="HandleKeyDown"
+         style="background-color: rgba(0,0,0,0.5);">
         <div class="modal-dialog">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h5 class="modal-title">@Title</h5>
+                    <h5 class="modal-title" id="@_titleId">@Title</h5>
                 </div>
                 <div class="modal-body">
                     <p>@Message</p>
                 </div>
                 <div class="modal-footer">
-                    <button class="btn btn-secondary" @onclick="Cancel">Cancel</button>
-                    <button class="btn btn-danger" @onclick="Confirm">@ConfirmText</button>
+                    <button type="button" class="btn btn-secondary" @ref="_cancelButtonRef" @onclick="Cancel">Cancel</button>
+                    <button type="button" class="btn btn-danger" @onclick="Confirm">@ConfirmText</button>
                 </div>
             </div>
         </div>
@@ -25,20 +35,101 @@
     [Parameter] public EventCallback OnConfirm { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
 
+    private readonly string _dialogId = $"confirm-dialog-{Guid.NewGuid():N}";
+    private readonly string _titleId = $"confirm-dialog-title-{Guid.NewGuid():N}";
+    private ElementReference _dialogRef;
+    private ElementReference _cancelButtonRef;
+    private bool _pendingOpen;
+    private bool _pendingClose;
+    private bool _jsOpen;
+
     public bool IsVisible { get; private set; }
 
-    public void Show() { IsVisible = true; StateHasChanged(); }
-    public void Hide() { IsVisible = false; StateHasChanged(); }
+    public void Show()
+    {
+        if (!IsVisible)
+        {
+            IsVisible = true;
+            _pendingOpen = true;
+            _pendingClose = false;
+        }
+        StateHasChanged();
+    }
+
+    public void Hide()
+    {
+        if (IsVisible)
+        {
+            IsVisible = false;
+            _pendingOpen = false;
+            _pendingClose = true;
+        }
+        StateHasChanged();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_pendingOpen && IsVisible)
+        {
+            _pendingOpen = false;
+            _jsOpen = true;
+            try
+            {
+                await JS.InvokeVoidAsync("oaoDialog.open", _dialogId, _dialogRef, _cancelButtonRef);
+            }
+            catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
+            {
+            }
+        }
+        else if (_pendingClose && !IsVisible)
+        {
+            await CloseJsAsync();
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (string.Equals(e.Key, "Escape", StringComparison.Ordinal))
+        {
+            await Cancel();
+        }
+    }
 
     private async Task Confirm()
     {
         Hide();
+        await CloseJsAsync();
         await OnConfirm.InvokeAsync();
     }
 
     private async Task Cancel()
     {
         Hide();
+        await CloseJsAsync();
         await OnCancel.InvokeAsync();
+    }
+
+    private async Task CloseJsAsync()
+    {
+        if (!_jsOpen)
+        {
+            _pendingClose = false;
+            return;
+        }
+
+        _jsOpen = false;
+        _pendingClose = false;
+        try
+        {
+            await JS.InvokeVoidAsync("oaoDialog.close", _dialogId);
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await CloseJsAsync();
     }
 }

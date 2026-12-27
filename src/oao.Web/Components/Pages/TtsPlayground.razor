@@ -30,13 +30,13 @@ else
             <div class="card">
                 <div class="card-body">
                     <div class="mb-3">
-                        <label class="form-label">Active Model</label>
-                        <input class="form-control" value="@_activeModel.Name (port @_activeModel.HostPort)" disabled />
+                        <label for="tts-active-model" class="form-label">Active Model</label>
+                        <input id="tts-active-model" class="form-control" value="@_activeModel.Name (port @_activeModel.HostPort)" disabled />
                     </div>
 
                     <div class="mb-3">
-                        <label class="form-label">Reference Voice (optional)</label>
-                        <select class="form-select" @bind="_selectedVoiceId">
+                        <label for="tts-reference-voice" class="form-label">Reference Voice (optional)</label>
+                        <select id="tts-reference-voice" class="form-select" @bind="_selectedVoiceId">
                             <option value="">-- Default voice (no reference) --</option>
                             @foreach (var voice in _voices)
                             {
@@ -46,14 +46,14 @@ else
                     </div>
 
                     <div class="mb-3">
-                        <label class="form-label">Text to Synthesize</label>
-                        <textarea class="form-control" @bind="_inputText" rows="5"
+                        <label for="tts-input-text" class="form-label">Text to Synthesize</label>
+                        <textarea id="tts-input-text" class="form-control" @bind="_inputText" rows="5"
                                   placeholder="Enter text to convert to speech..."></textarea>
                     </div>
 
                     <div class="mb-3">
-                        <label class="form-label">Output Format</label>
-                        <select class="form-select" @bind="_format">
+                        <label for="tts-output-format" class="form-label">Output Format</label>
+                        <select id="tts-output-format" class="form-select" @bind="_format">
                             <option value="wav">WAV</option>
                             <option value="mp3">MP3</option>
                             <option value="opus">Opus</option>

@@ -24,10 +24,10 @@
         {
             <div class="card border-secondary mb-3">
                 <div class="card-body">
-                    <h5>Display Name</h5>
+                    <h5><label for="account-display-name">Display Name</label></h5>
                     <EditForm Model="_displayModel" OnValidSubmit="UpdateDisplayName" FormName="display-name">
                         <div class="input-group">
-                            <InputText @bind-Value="_displayModel.DisplayName" class="form-control border-secondary" />
+                            <InputText id="account-display-name" @bind-Value="_displayModel.DisplayName" class="form-control border-secondary" />
                             <button type="submit" class="btn btn-outline-primary">Save</button>
                         </div>
                     </EditForm>
