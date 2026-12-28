@@ -394,6 +394,30 @@ public class DockerOrchestratorServiceTests
     }
 
     [Fact]
+    public async Task SwapModelAsync_WhenAnErrorModelCannotBeStopped_LeavesTheRunningModelAlone()
+    {
+        using var context = CreateInMemoryContext();
+        var running = SwapModel("running", ModelStatus.Running, "aaaaaaaaaaaa");
+        context.ModelProfiles.Add(running);
+        await context.SaveChangesAsync();
+        var failed = SwapModel("failed", ModelStatus.Error, "bbbbbbbbbbbb");
+        var next = SwapModel("next", ModelStatus.Created, null);
+        context.ModelProfiles.AddRange(failed, next);
+        await context.SaveChangesAsync();
+        var docker = CreateMockDockerClient();
+        Mock.Get(docker.Object.Containers).Setup(c => c.StopContainerAsync(
+                "bbbbbbbbbbbb", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DockerApiException(HttpStatusCode.InternalServerError, "cannot stop container"));
+
+        await Assert.ThrowsAsync<DockerApiException>(
+            () => CreateSwapService(context, docker).SwapModelAsync(next));
+
+        docker.Verify(d => d.Containers.StopContainerAsync(
+            "aaaaaaaaaaaa", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(ModelStatus.Running, running.Status);
+    }
+
+    [Fact]
     public async Task SwapModelAsync_StopsAModelThatChangedInAnotherSession()
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()

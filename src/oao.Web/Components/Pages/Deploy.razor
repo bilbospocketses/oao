@@ -176,53 +176,54 @@
 
     private async Task HandleDeploy()
     {
+        // A second click arrives before the button is shown as disabled.
+        if (_isDeploying) return;
+        _isDeploying = true;
         _error = null;
         _imageDownloadFailed = false;
-
-        await using var db = await DbFactory.CreateDbContextAsync();
-
-        // Validate name uniqueness
-        if (await db.ModelProfiles.AnyAsync(m => m.Name == _form.Name))
-        {
-            _error = $"A model named '{_form.Name}' already exists.";
-            return;
-        }
-
-        // Validate checkpoint path is within the Checkpoints directory
-        var dataRoot = PlatformDefaults.ConfigValueOrDefault(
-            Config["oao:DataRoot"], PlatformDefaults.DataRoot);
-        var checkpointsRoot = Path.GetFullPath(Path.Combine(dataRoot, "Checkpoints"));
-        var resolvedPath = Path.GetFullPath(_form.CheckpointPath!);
-        if (!resolvedPath.StartsWith(checkpointsRoot + Path.DirectorySeparatorChar)
-            && !resolvedPath.Equals(checkpointsRoot, StringComparison.OrdinalIgnoreCase))
-        {
-            _error = "Checkpoint path must be within the Checkpoints directory.";
-            return;
-        }
-
-        // Validate checkpoint path exists
-        if (!Directory.Exists(_form.CheckpointPath))
-        {
-            _error = $"Checkpoint path does not exist: {_form.CheckpointPath}";
-            return;
-        }
-
-        // Taken now, because the form can still be edited during the download.
-        var profile = new ModelProfile
-        {
-            Name = _form.Name!.Trim(),
-            CheckpointPath = _form.CheckpointPath!.Trim(),
-            ImageTag = _form.ImageTag!.Trim(),
-            UseCpu = _form.UseCpu,
-            EnableHalf = _form.EnableHalf,
-            CudaAllocConf = string.IsNullOrWhiteSpace(_form.CudaAllocConf)
-                ? null : _form.CudaAllocConf.Trim(),
-            Status = ModelStatus.Created
-        };
-
-        _isDeploying = true;
         try
         {
+            await using var db = await DbFactory.CreateDbContextAsync();
+
+            // Validate name uniqueness
+            if (await db.ModelProfiles.AnyAsync(m => m.Name == _form.Name))
+            {
+                _error = $"A model named '{_form.Name}' already exists.";
+                return;
+            }
+
+            // Validate checkpoint path is within the Checkpoints directory
+            var dataRoot = PlatformDefaults.ConfigValueOrDefault(
+                Config["oao:DataRoot"], PlatformDefaults.DataRoot);
+            var checkpointsRoot = Path.GetFullPath(Path.Combine(dataRoot, "Checkpoints"));
+            var resolvedPath = Path.GetFullPath(_form.CheckpointPath!);
+            if (!resolvedPath.StartsWith(checkpointsRoot + Path.DirectorySeparatorChar)
+                && !resolvedPath.Equals(checkpointsRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                _error = "Checkpoint path must be within the Checkpoints directory.";
+                return;
+            }
+
+            // Validate checkpoint path exists
+            if (!Directory.Exists(_form.CheckpointPath))
+            {
+                _error = $"Checkpoint path does not exist: {_form.CheckpointPath}";
+                return;
+            }
+
+            // Taken now, because the form can still be edited during the download.
+            var profile = new ModelProfile
+            {
+                Name = _form.Name!.Trim(),
+                CheckpointPath = _form.CheckpointPath!.Trim(),
+                ImageTag = _form.ImageTag!.Trim(),
+                UseCpu = _form.UseCpu,
+                EnableHalf = _form.EnableHalf,
+                CudaAllocConf = string.IsNullOrWhiteSpace(_form.CudaAllocConf)
+                    ? null : _form.CudaAllocConf.Trim(),
+                Status = ModelStatus.Created
+            };
+
             var closed = _disposeCts.Token;
             var imageError = await DownloadSvc.EnsureDockerImageAsync(
                 profile.ImageTag,

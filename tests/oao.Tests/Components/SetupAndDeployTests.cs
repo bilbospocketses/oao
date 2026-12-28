@@ -221,6 +221,60 @@ public sealed class SetupAndDeployTests : IDisposable
         Assert.Empty(Models(context));
     }
 
+    [Fact]
+    public async Task Deploy_ASecondSubmit_WhileTheFirstHasJustBegun_DeploysOnce()
+    {
+        await using var context = CreateContext();
+        var factory = new HeldDbContextFactory(
+            context.Services.BuildServiceProvider().GetRequiredService<DbContextOptions<AppDbContext>>());
+        context.Services.AddSingleton<IDbContextFactory<AppDbContext>>(factory);
+        var orchestrator = Mock.Get(context.Services.GetRequiredService<IDockerOrchestratorService>());
+        var page = RenderDeployWithAName(context);
+        var firstAwait = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.Hold = firstAwait.Task;
+
+        var first = page.Find("form").SubmitAsync();
+        var second = page.Find("form").SubmitAsync();
+        firstAwait.SetResult();
+        await _downloads.WhenPullStarts(PlatformDefaults.DefaultImageTag).WaitAsync(HangTimeout);
+        _downloads.FinishPull();
+        await Task.WhenAll(first, second).WaitAsync(HangTimeout);
+
+        Assert.Equal("narrator", Assert.Single(Models(context)).Name);
+        orchestrator.Verify(o => o.SwapModelAsync(It.IsAny<ModelProfile>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Deploy_AfterAValidationError_CanBeSubmittedAgain()
+    {
+        await using var context = CreateContext();
+        _downloads.AddImage(PlatformDefaults.DefaultImageTag);
+        var page = RenderDeployWithAName(context);
+        await page.Find("form").SubmitAsync().WaitAsync(HangTimeout);
+        await page.Find("form").SubmitAsync().WaitAsync(HangTimeout);
+        Assert.Equal("A model named 'narrator' already exists.", page.Find(".alert-danger").TextContent);
+
+        Assert.False(page.Find("button[type=submit]").HasAttribute("disabled"));
+        page.Find("#deploy-model-name").Change("narrator-2");
+        await page.Find("form").SubmitAsync().WaitAsync(HangTimeout);
+
+        Assert.Equal(["narrator", "narrator-2"], Models(context).Select(m => m.Name));
+    }
+
+    /// <summary>Gives out a database context only once <see cref="Hold"/> has completed.</summary>
+    private sealed class HeldDbContextFactory(DbContextOptions<AppDbContext> options) : IDbContextFactory<AppDbContext>
+    {
+        public Task Hold { get; set; } = Task.CompletedTask;
+
+        public AppDbContext CreateDbContext() => new(options);
+
+        public async Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
+        {
+            await Hold;
+            return CreateDbContext();
+        }
+    }
+
     private IRenderedComponent<Setup> RenderSetupAtStep3(BunitContext context)
     {
         var page = context.Render<Setup>();

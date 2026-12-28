@@ -257,9 +257,10 @@ public class TtsJobProcessor : BackgroundService
             // Read after the exec's state: a cancel is saved before it ends the exec.
             if (await IsCanceledAsync(db, job))
             {
-                // The cancel may have come before curl was started
+                // The cancel may have come before curl was started, and curl may have written its file since
                 if (containerId is not null)
                     await KillCurlInContainerAsync(containerId);
+                try { File.Delete(filePath); } catch { }
                 return;
             }
 

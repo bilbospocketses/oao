@@ -220,10 +220,12 @@ public class DockerOrchestratorService : IDockerOrchestratorService
         await ThrowIfJobProcessingAsync();
 
         // The container of a model in Error may still be running and hold the graphics card's memory.
+        // Those come first: if one cannot be stopped, the running model goes on.
         var others = await _context.ModelProfiles
             .Where(m => m.Id != newModel.Id
                 && (m.Status == ModelStatus.Running || m.Status == ModelStatus.Error))
-            .OrderBy(m => m.Id)
+            .OrderByDescending(m => m.Status == ModelStatus.Error)
+            .ThenBy(m => m.Id)
             .ToListAsync();
 
         foreach (var other in others)

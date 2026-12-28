@@ -1096,6 +1096,32 @@ public class TtsJobProcessorTests : IDisposable
         AssertCancelIsKeptAsync("pgrep started", TtsJobStatus.Processing);
 
     [Fact]
+    public async Task Cancel_BeforeTheRequestStarts_LeavesNoFileBehind()
+    {
+        var database = NewDatabase().Options;
+        var job = await AddJobAsync(database, TtsJobStatus.Queued);
+        var inspected = NewSignal();
+        TtsJobProcessor processor = null!;
+        processor = CreateProcessor(database, ContainerWith(async step =>
+        {
+            if (step == "curl started")
+            {
+                // The cancel finds no curl to stop. Curl then starts all the same, and writes its file.
+                await processor.CancelJobAsync(job.Id);
+                await File.WriteAllBytesAsync(OutputFile(job), new byte[5000]);
+            }
+            if (step == "curl inspected") inspected.TrySetResult();
+        }));
+
+        await RunUntilAsync(processor, inspected.Task, "the first look at the request");
+
+        Assert.False(File.Exists(OutputFile(job)), "The file of a canceled job must not stay.");
+        await using var db = new AppDbContext(database);
+        Assert.Equal("Canceled by user", (await db.TtsJobs.SingleAsync()).ErrorMessage);
+        Assert.Empty(db.GenerationLogs);
+    }
+
+    [Fact]
     public async Task Cancel_WhileTheJobIsBeingFinished_LeavesItsAudioAndHistory()
     {
         // The cancel starts when the finished job is about to be saved.
