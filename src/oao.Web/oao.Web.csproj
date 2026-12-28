@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="oao.Tests" />
+    <InternalsVisibleTo Include="oao.E2E.Tests" />
   </ItemGroup>
 
 </Project>

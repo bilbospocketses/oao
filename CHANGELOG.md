@@ -12,8 +12,10 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 - A model can run without a graphics card: its container then asks for no GPU and gets no GPU settings. Existing models stay on the GPU.
 - "Run on CPU (no graphics card)" on the Deploy page and in setup step 3, off by default. It switches to the CPU image, unless you typed a tag of your own, and hides the FP16 and VRAM settings. The dashboard shows `CPU` for such a model.
 - Deploy downloads the Docker image first when it is missing and shows the progress. If the download fails or Docker is not running, the page shows the error and creates no model.
+- Browser tests run setup, sign-in, deploy, voices, speech, settings, the theme and a dropped connection in headless Chromium, with stand-ins for Docker and Fish Speech.
 
 ### Changed
+- CI builds and tests on Linux as well as on Windows. `build-and-test` is now the closing job, and passes only when both succeeded.
 - Declare the default Fish Speech Docker image and check its declaration in CI so it stays visible to the Docker image keep tools.
 - Use the Fish Speech v3.0.0-beta images by default: `server-cuda-v3.0.0-beta`, and `server-cpu-v3.0.0-beta` for the CPU (new setting `oao:DefaultCpuImageTag`). An existing install keeps the image named in its own `appsettings.json`.
 

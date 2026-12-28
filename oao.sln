@@ -11,6 +11,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "oao.Tests", "tests\oao.Tests\oao.Tests.csproj", "{276E363B-4CF3-4996-9399-E41EFCE6597C}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "oao.E2E.Tests", "tests\oao.E2E.Tests\oao.E2E.Tests.csproj", "{51CB1F5A-C32C-4684-8625-C49159EF81CA}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -45,6 +47,18 @@ Global
 		{276E363B-4CF3-4996-9399-E41EFCE6597C}.Release|x64.Build.0 = Release|Any CPU
 		{276E363B-4CF3-4996-9399-E41EFCE6597C}.Release|x86.ActiveCfg = Release|Any CPU
 		{276E363B-4CF3-4996-9399-E41EFCE6597C}.Release|x86.Build.0 = Release|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Debug|x64.Build.0 = Debug|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Debug|x86.Build.0 = Debug|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Release|x64.ActiveCfg = Release|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Release|x64.Build.0 = Release|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Release|x86.ActiveCfg = Release|Any CPU
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -52,5 +66,6 @@ Global
 	GlobalSection(NestedProjects) = preSolution
 		{A5AF7FB6-6A6B-4D61-B27F-73C504C1E5BA} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{276E363B-4CF3-4996-9399-E41EFCE6597C} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{51CB1F5A-C32C-4684-8625-C49159EF81CA} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal
