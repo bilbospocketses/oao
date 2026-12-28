@@ -115,13 +115,24 @@ internal sealed class FakeDocker
         exec.Running = false;
     }
 
+    /// <summary>Whether a request to Fish Speech is still running in a container.</summary>
+    public bool IsSpeaking => _execs.Values.Any(e => e.Running);
+
     private void StartExec(Exec exec)
     {
-        if (exec.Command[0] != "curl")
-            throw new NotSupportedException($"The stand-in for Docker does not run '{exec.Command[0]}'.");
-
-        exec.Running = true;
-        _speechRequest.TrySetResult(File.ReadAllText(HostPath(exec, Argument(exec, "-d").TrimStart('@'))));
+        switch (exec.Command[0])
+        {
+            case "curl":
+                exec.Running = true;
+                _speechRequest.TrySetResult(File.ReadAllText(HostPath(exec, Argument(exec, "-d").TrimStart('@'))));
+                break;
+            case "pkill":
+                foreach (var request in _execs.Values.Where(e => e.ContainerId == exec.ContainerId))
+                    request.Running = false;
+                break;
+            default:
+                throw new NotSupportedException($"The stand-in for Docker does not run '{exec.Command[0]}'.");
+        }
     }
 
     private static string Argument(Exec exec, string name) => exec.Command[exec.Command.IndexOf(name) + 1];

@@ -28,6 +28,7 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 - Stop and Remove no longer fail when the model's container was already deleted outside the app. The model then counts as stopped or removed.
 - Without an NVIDIA graphics card, the dashboard and the menu say that none was found instead of `loading...`.
 - A finished speech job is saved before the pages hear of it. The history could miss the new entry until a reload, and the dashboard could keep its buttons disabled.
+- A speech job can be canceled while it runs; the TTS page offered Cancel only for jobs that were still waiting. The job then stays listed as `Canceled by user`, also when it was about to end, and a job that finished first keeps its audio and its history entry.
 
 ## [0.7.0] - 2026-12-27
 

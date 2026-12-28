@@ -5,8 +5,10 @@ using oao.Web.Data.Entities;
 using oao.Web.Hubs;
 using oao.Web.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -558,15 +560,15 @@ public class TtsJobProcessorTests : IDisposable
         await processor.CancelJobAsync(job.Id);
 
         // Assert
-        var cancelled = await context.TtsJobs.FirstAsync(j => j.Id == job.Id);
-        Assert.Equal(TtsJobStatus.Failed, cancelled.Status);
-        Assert.Equal("Cancelled by user", cancelled.ErrorMessage);
-        Assert.NotNull(cancelled.CompletedAt);
+        var canceled = await context.TtsJobs.FirstAsync(j => j.Id == job.Id);
+        Assert.Equal(TtsJobStatus.Failed, canceled.Status);
+        Assert.Equal("Canceled by user", canceled.ErrorMessage);
+        Assert.NotNull(canceled.CompletedAt);
 
         Assert.NotNull(receivedEvent);
         Assert.Equal(job.Id, receivedEvent.JobId);
         Assert.Equal("Failed", receivedEvent.Status);
-        Assert.Equal("Cancelled by user", receivedEvent.ErrorMessage);
+        Assert.Equal("Canceled by user", receivedEvent.ErrorMessage);
     }
 
     [Fact]
@@ -597,8 +599,8 @@ public class TtsJobProcessorTests : IDisposable
         // Assert — partial file should be deleted
         Assert.False(File.Exists(filePath));
 
-        var cancelled = await context.TtsJobs.FirstAsync(j => j.Id == job.Id);
-        Assert.Equal(TtsJobStatus.Failed, cancelled.Status);
+        var canceled = await context.TtsJobs.FirstAsync(j => j.Id == job.Id);
+        Assert.Equal(TtsJobStatus.Failed, canceled.Status);
     }
 
     [Fact]
@@ -635,9 +637,9 @@ public class TtsJobProcessorTests : IDisposable
         await processor.CancelJobAsync(job.Id);
 
         // Assert
-        var cancelled = await context.TtsJobs.FirstAsync(j => j.Id == job.Id);
-        Assert.Equal(TtsJobStatus.Failed, cancelled.Status);
-        Assert.Equal("Cancelled by user", cancelled.ErrorMessage);
+        var canceled = await context.TtsJobs.FirstAsync(j => j.Id == job.Id);
+        Assert.Equal(TtsJobStatus.Failed, canceled.Status);
+        Assert.Equal("Canceled by user", canceled.ErrorMessage);
     }
 
     // -------------------------------------------------------------------
@@ -925,11 +927,208 @@ public class TtsJobProcessorTests : IDisposable
         // Act
         await processor.CancelJobAsync(job.Id);
 
-        // Assert — even queued jobs can be cancelled
-        var cancelled = await context.TtsJobs.FirstAsync(j => j.Id == job.Id);
-        Assert.Equal(TtsJobStatus.Failed, cancelled.Status);
-        Assert.Equal("Cancelled by user", cancelled.ErrorMessage);
-        Assert.NotNull(cancelled.CompletedAt);
+        // Assert — even queued jobs can be canceled
+        var canceled = await context.TtsJobs.FirstAsync(j => j.Id == job.Id);
+        Assert.Equal(TtsJobStatus.Failed, canceled.Status);
+        Assert.Equal("Canceled by user", canceled.ErrorMessage);
+        Assert.NotNull(canceled.CompletedAt);
         Assert.NotNull(receivedEvent);
+    }
+
+    // -------------------------------------------------------------------
+    // Canceling a job while the processor works on it
+    // -------------------------------------------------------------------
+
+    /// <summary>
+    /// A container whose commands do nothing. <paramref name="at"/> is told of each step ("curl started",
+    /// "curl inspected"), so a test decides what happens at which point, and nothing depends on time.
+    /// </summary>
+    private static IDockerClient ContainerWith(Func<string, Task> at, bool findsCurl = false)
+    {
+        var exec = new Mock<IExecOperations>();
+        exec.Setup(e => e.ExecCreateContainerAsync(
+                It.IsAny<string>(), It.IsAny<ContainerExecCreateParameters>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, ContainerExecCreateParameters p, CancellationToken _) =>
+                new ContainerExecCreateResponse { ID = p.Cmd[0] });
+        exec.Setup(e => e.StartAndAttachContainerExecAsync(It.IsAny<string>(), false, It.IsAny<CancellationToken>()))
+            .Returns(async (string command, bool _, CancellationToken _) =>
+            {
+                await at($"{command} started");
+                return new MultiplexedStream(new MemoryStream(), multiplexed: false);
+            });
+        exec.Setup(e => e.InspectContainerExecAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(async (string command, CancellationToken _) =>
+            {
+                await at($"{command} inspected");
+                return new ContainerExecInspectResponse
+                {
+                    Running = false,
+                    ExitCode = command == "pgrep" ? (findsCurl ? 0 : 1) : 143
+                };
+            });
+        var docker = new Mock<IDockerClient>();
+        docker.Setup(d => d.Exec).Returns(exec.Object);
+        return docker.Object;
+    }
+
+    /// <summary>Reports the message with which the processor starts to finish a job.</summary>
+    private sealed class OutputFoundLogger(Action outputFound) : ILogger<TtsJobProcessor>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception).Contains("output file found")) outputFound();
+        }
+    }
+
+    /// <summary>A processor that gets a database context of its own in each scope, as in the app.</summary>
+    private TtsJobProcessor CreateProcessor(
+        DbContextOptions<AppDbContext> database, IDockerClient docker, ILogger<TtsJobProcessor>? logger = null)
+    {
+        var scopes = new Mock<IServiceScopeFactory>();
+        scopes.Setup(f => f.CreateScope())
+            .Returns(() => CreateScopeFactory(new AppDbContext(database)).CreateScope());
+        return new TtsJobProcessor(
+            scopes.Object, docker, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance),
+            logger ?? NullLogger<TtsJobProcessor>.Instance, CreateConfig(), new TtsJobSignal());
+    }
+
+    private static DbContextOptionsBuilder<AppDbContext> NewDatabase() =>
+        new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString());
+
+    /// <summary>Saves a job, and writes its output file when a size is given.</summary>
+    private async Task<TtsJob> AddJobAsync(
+        DbContextOptions<AppDbContext> database, TtsJobStatus status, int outputBytes = 0)
+    {
+        await using var db = new AppDbContext(database);
+        var model = CreateRunningModel();
+        db.ModelProfiles.Add(model);
+        await db.SaveChangesAsync();
+        var job = CreateJob(model.Id, status);
+        db.TtsJobs.Add(job);
+        await db.SaveChangesAsync();
+        if (outputBytes > 0)
+            await File.WriteAllBytesAsync(OutputFile(job), new byte[outputBytes]);
+        return job;
+    }
+
+    private string OutputFile(TtsJob job) => Path.Combine(_outputPath, job.OutputFileName);
+
+    /// <summary>
+    /// Cancels a job at one step of the processor's work and lets the processor finish that work.
+    /// The job must then still be recorded as canceled, and nothing may be in the history.
+    /// With <paramref name="findsCurl"/>, recovery finds the request still running, and it writes its file then.
+    /// </summary>
+    private async Task AssertCancelIsKeptAsync(string cancelAt, TtsJobStatus status, int outputBytes = 0,
+        int bytesWrittenAfterCancel = 0, bool findsCurl = false, bool thenThrow = false)
+    {
+        var database = NewDatabase().Options;
+        var job = await AddJobAsync(database, status, outputBytes);
+        var canceled = NewSignal();
+        TtsJobProcessor processor = null!;
+        async Task At(string step)
+        {
+            if (findsCurl && step == "pgrep inspected")
+                await File.WriteAllBytesAsync(OutputFile(job), new byte[5000]);
+            if (step != cancelAt || canceled.Task.IsCompleted) return;
+            await processor.CancelJobAsync(job.Id);
+            if (bytesWrittenAfterCancel > 0)
+                await File.WriteAllBytesAsync(OutputFile(job), new byte[bytesWrittenAfterCancel]);
+            canceled.TrySetResult();
+            if (thenThrow) throw new InvalidOperationException("Docker closed the connection");
+        }
+        processor = CreateProcessor(database, ContainerWith(At, findsCurl),
+            new OutputFoundLogger(() => At("output found").GetAwaiter().GetResult()));
+
+        await RunUntilAsync(processor, canceled.Task, $"the cancel at '{cancelAt}'");
+
+        await using var db = new AppDbContext(database);
+        Assert.Empty(db.GenerationLogs);
+        var kept = await db.TtsJobs.SingleAsync();
+        Assert.Equal(TtsJobStatus.Failed, kept.Status);
+        Assert.Equal("Canceled by user", kept.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task CancelJobAsync_SavesTheCancel_BeforeItStopsTheRequestAndDeletesTheFile()
+    {
+        var database = NewDatabase().Options;
+        var job = await AddJobAsync(database, TtsJobStatus.Processing, outputBytes: 5000);
+        (TtsJobStatus Status, bool FileExists)? atStop = null;
+        var processor = CreateProcessor(database, ContainerWith(async step =>
+        {
+            if (step != "pkill started") return;
+            await using var db = new AppDbContext(database);
+            atStop = ((await db.TtsJobs.SingleAsync()).Status, File.Exists(OutputFile(job)));
+        }));
+
+        await processor.CancelJobAsync(job.Id);
+
+        Assert.Equal((TtsJobStatus.Failed, true), atStop);
+        Assert.False(File.Exists(OutputFile(job)));
+    }
+
+    [Fact]
+    public Task Cancel_WhenTheRequestHasEnded_IsNotReplacedByAnExecError() =>
+        AssertCancelIsKeptAsync("curl inspected", TtsJobStatus.Queued);
+
+    [Fact]
+    public Task Cancel_WhenAPartialFileIsLeft_IsNotReplacedByAHistoryEntry() =>
+        AssertCancelIsKeptAsync("curl inspected", TtsJobStatus.Queued, bytesWrittenAfterCancel: 5000);
+
+    [Fact]
+    public Task Cancel_JustBeforeTheJobIsFinished_IsKept() =>
+        AssertCancelIsKeptAsync("output found", TtsJobStatus.Queued, outputBytes: 5000);
+
+    [Fact]
+    public Task Cancel_WhenDockerThrows_IsNotReplacedByTheException() =>
+        AssertCancelIsKeptAsync("curl started", TtsJobStatus.Queued, thenThrow: true);
+
+    [Fact]
+    public Task Cancel_DuringRecovery_JustBeforeTheJobIsFinished_IsKept() =>
+        AssertCancelIsKeptAsync("output found", TtsJobStatus.Processing, findsCurl: true);
+
+    [Fact]
+    public Task Cancel_DuringRecovery_DoesNotQueueTheJobAgain() =>
+        AssertCancelIsKeptAsync("pgrep started", TtsJobStatus.Processing);
+
+    [Fact]
+    public async Task Cancel_WhileTheJobIsBeingFinished_LeavesItsAudioAndHistory()
+    {
+        // The cancel starts when the finished job is about to be saved.
+        TtsJobProcessor processor = null!;
+        Task? cancel = null;
+        TtsJob job = null!;
+        var started = NewSignal();
+        var beforeSave = new BeforeHistoryIsSaved(() =>
+        {
+            cancel = processor.CancelJobAsync(job.Id);
+            started.TrySetResult();
+        });
+        var database = NewDatabase().AddInterceptors(beforeSave).Options;
+        job = await AddJobAsync(database, TtsJobStatus.Processing, outputBytes: 5000);
+        processor = CreateProcessor(database, ContainerWith(_ => Task.CompletedTask));
+
+        await RunUntilAsync(processor, started.Task, "the cancel during the save");
+        await cancel!.WaitAsync(HangGuard);
+
+        await using var db = new AppDbContext(database);
+        Assert.Equal(job.OutputFileName, (await db.GenerationLogs.SingleAsync()).OutputFileName);
+        Assert.Empty(db.TtsJobs);
+        Assert.True(File.Exists(OutputFile(job)), "The finished audio must stay.");
+    }
+
+    private sealed class BeforeHistoryIsSaved(Action action) : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<GenerationLog>().Any(e => e.State == EntityState.Added))
+                action();
+            return ValueTask.FromResult(result);
+        }
     }
 }

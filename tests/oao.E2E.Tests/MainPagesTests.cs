@@ -93,6 +93,27 @@ public sealed class MainPagesTests(Browser browser) : InstalledAppTest(browser)
     }
 
     [Fact]
+    public async Task Speech_ARunningJob_CanBeCanceled()
+    {
+        await SignInAsync();
+        await DeployOnCpuAsync("narrator");
+        await Page.OpenFromMenuAsync("TTS", "TTS Playground");
+        await Page.Locator("#tts-input-text").FillAsync("Good morning.");
+        await Page.Button("Submit to Queue").ClickAsync();
+        var job = Page.GetByRole(AriaRole.Row).Filter(new() { HasText = "Good morning." });
+        await Host.Docker.SpeechRequest.WaitAsync(HangGuard);
+        await Expect(job).ToContainTextAsync("Processing");
+
+        await job.GetByRole(AriaRole.Button, new() { Name = "Cancel" }).ClickAsync();
+
+        await Expect(job).ToBeHiddenAsync();
+        Assert.False(Host.Docker.IsSpeaking);
+        await Page.ReloadAsync();
+        await Expect(Page.Live("table")).ToContainTextAsync("Canceled by user");
+        await Expect(job).ToContainTextAsync("Failed");
+    }
+
+    [Fact]
     public async Task AdminSettings_SavesTheDomain()
     {
         await SignInAsync();

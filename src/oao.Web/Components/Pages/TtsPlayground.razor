@@ -112,7 +112,7 @@ else
                     <td><code>@job.Format</code></td>
                     <td><small>@job.CreatedAt.ToLocalTime().ToString("t")</small></td>
                     <td>
-                        @if (job.Status == TtsJobStatus.Queued)
+                        @if (job.Status is TtsJobStatus.Queued or TtsJobStatus.Processing)
                         {
                             <button class="btn btn-sm btn-outline-warning" @onclick="() => CancelJob(job)">Cancel</button>
                         }
@@ -308,7 +308,7 @@ else
             // Job is actively running — delegate to processor which kills curl in the container
             await JobProcessor.CancelJobAsync(job.Id);
         }
-        else
+        else if (fresh.Status == TtsJobStatus.Queued)
         {
             db.TtsJobs.Remove(fresh);
             await db.SaveChangesAsync();
