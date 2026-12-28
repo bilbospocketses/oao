@@ -23,6 +23,7 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 - On Linux, the model container can use the data folders although it runs under an account of its own: `Checkpoints`, `References` and `Output` are opened to their group, and a new container gets that group. A folder whose mode may not be changed gives a warning in the log.
 - A model has 10 minutes to load before failed health checks count, so a slow start is no longer shown as an error. A container that exits is still marked `Error`.
 - A model in `Error` no longer takes the health checks and speech jobs of the model that is running, and starting another model now stops it, so it does not keep the graphics card's memory.
+- Stop and Remove no longer fail when the model's container was already deleted outside the app. The model then counts as stopped or removed.
 - Without an NVIDIA graphics card, the dashboard and the menu say that none was found instead of `loading...`.
 - A finished speech job is saved before the pages hear of it. The history could miss the new entry until a reload, and the dashboard could keep its buttons disabled.
 

@@ -142,9 +142,17 @@ public class DockerOrchestratorService : IDockerOrchestratorService
 
         await ThrowIfJobProcessingAsync();
 
-        await _docker.Containers.StopContainerAsync(
-            tracked.ContainerId,
-            new ContainerStopParameters { WaitBeforeKillSeconds = 30 });
+        try
+        {
+            await _docker.Containers.StopContainerAsync(
+                tracked.ContainerId,
+                new ContainerStopParameters { WaitBeforeKillSeconds = 30 });
+        }
+        catch (DockerContainerNotFoundException)
+        {
+            _logger.LogWarning("The container of {ModelName} is gone; treating the model as stopped", tracked.Name);
+            tracked.ContainerId = null;
+        }
 
         await MarkStoppedAsync(tracked);
     }
@@ -182,9 +190,20 @@ public class DockerOrchestratorService : IDockerOrchestratorService
                     await StopModelAsync(tracked);
                 }
 
-                await _docker.Containers.RemoveContainerAsync(
-                    tracked.ContainerId,
-                    new ContainerRemoveParameters { Force = true });
+                // The stop clears the ID when the container is already gone.
+                if (tracked.ContainerId is not null)
+                {
+                    try
+                    {
+                        await _docker.Containers.RemoveContainerAsync(
+                            tracked.ContainerId,
+                            new ContainerRemoveParameters { Force = true });
+                    }
+                    catch (DockerContainerNotFoundException)
+                    {
+                        _logger.LogWarning("The container of {ModelName} is gone; treating it as removed", tracked.Name);
+                    }
+                }
             }
         }
 
@@ -211,16 +230,7 @@ public class DockerOrchestratorService : IDockerOrchestratorService
         {
             // This session may hold older values, and saving a status that looks unchanged writes nothing.
             await _context.Entry(other).ReloadAsync();
-            try
-            {
-                await StopModelAsync(other);
-            }
-            catch (DockerContainerNotFoundException)
-            {
-                _logger.LogWarning("The container of {ModelName} is gone; treating the model as stopped", other.Name);
-                other.ContainerId = null;
-                await MarkStoppedAsync(other);
-            }
+            await StopModelAsync(other);
         }
 
         await CreateAndStartModelAsync(newModel);

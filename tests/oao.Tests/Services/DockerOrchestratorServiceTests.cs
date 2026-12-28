@@ -203,6 +203,73 @@ public class DockerOrchestratorServiceTests
     }
 
     [Fact]
+    public async Task StopModelAsync_WhenTheContainerIsGone_MarksTheModelStopped()
+    {
+        using var context = CreateInMemoryContext();
+        var model = SwapModel("gone", ModelStatus.Running, "aaaaaaaaaaaa");
+        context.ModelProfiles.Add(model);
+        await context.SaveChangesAsync();
+        var docker = CreateMockDockerClient();
+        SetStopError(docker, new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container"));
+
+        await CreateSwapService(context, docker).StopModelAsync(model);
+
+        docker.Verify(d => d.Containers.StopContainerAsync(
+            "aaaaaaaaaaaa", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(ModelStatus.Stopped, model.Status);
+        Assert.Null(model.ContainerId);
+    }
+
+    [Theory]
+    [InlineData(ModelStatus.Running)]
+    [InlineData(ModelStatus.Stopped)]
+    public async Task RemoveModelAsync_WhenTheContainerIsGone_DeletesTheProfileAndSaysSo(ModelStatus status)
+    {
+        using var context = CreateInMemoryContext();
+        var model = SwapModel("gone", status, "aaaaaaaaaaaa");
+        context.ModelProfiles.Add(model);
+        await context.SaveChangesAsync();
+        var docker = CreateMockDockerClient();
+        var gone = new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container");
+        SetStopError(docker, gone);
+        SetRemoveError(docker, gone);
+        var eventBus = new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance);
+        var updates = new List<List<ContainerStatusEvent>>();
+        eventBus.OnContainerStatus += updates.Add;
+
+        await CreateSwapService(context, docker, eventBus).RemoveModelAsync(model);
+
+        Assert.Empty(await context.ModelProfiles.ToListAsync());
+        Assert.Empty(updates[^1]);
+        // A Running model's container was already found gone at the stop.
+        docker.Verify(d => d.Containers.RemoveContainerAsync(
+            It.IsAny<string>(), It.IsAny<ContainerRemoveParameters>(), It.IsAny<CancellationToken>()),
+            status == ModelStatus.Running ? Times.Never : Times.Once);
+    }
+
+    [Theory]
+    [InlineData(ModelStatus.Running)]
+    [InlineData(ModelStatus.Stopped)]
+    public async Task RemoveModelAsync_AnotherDockerError_KeepsTheProfile(ModelStatus status)
+    {
+        using var context = CreateInMemoryContext();
+        var model = SwapModel("kept", status, "aaaaaaaaaaaa");
+        context.ModelProfiles.Add(model);
+        await context.SaveChangesAsync();
+        var docker = CreateMockDockerClient();
+        var error = new DockerApiException(HttpStatusCode.InternalServerError, "docker failed");
+        SetStopError(docker, error);
+        SetRemoveError(docker, error);
+
+        await Assert.ThrowsAsync<DockerApiException>(
+            () => CreateSwapService(context, docker).RemoveModelAsync(model));
+
+        var kept = Assert.Single(await context.ModelProfiles.ToListAsync());
+        Assert.Equal(status, kept.Status);
+        Assert.Equal("aaaaaaaaaaaa", kept.ContainerId);
+    }
+
+    [Fact]
     public async Task SwapModelAsync_StopsCurrentBeforeStartingNew()
     {
         using var context = CreateInMemoryContext();
@@ -361,12 +428,19 @@ public class DockerOrchestratorServiceTests
                 It.IsAny<string>(), It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(error);
 
-    private static DockerOrchestratorService CreateSwapService(AppDbContext context, Mock<IDockerClient> docker)
+    private static void SetRemoveError(Mock<IDockerClient> docker, Exception error) =>
+        Mock.Get(docker.Object.Containers).Setup(c => c.RemoveContainerAsync(
+                It.IsAny<string>(), It.IsAny<ContainerRemoveParameters>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(error);
+
+    private static DockerOrchestratorService CreateSwapService(
+        AppDbContext context, Mock<IDockerClient> docker, OrchestratorEventBus? eventBus = null)
     {
+        eventBus ??= new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance);
         var config = new Mock<IContainerConfigService>();
         config.Setup(c => c.BuildCreateParams(It.IsAny<ModelProfile>()))
             .Returns(new CreateContainerParameters { Image = "test" });
-        return new DockerOrchestratorService(docker.Object, config.Object, context, new Mock<ProxyConfigProvider>().Object, new Mock<IDockerNetworkService>().Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
+        return new DockerOrchestratorService(docker.Object, config.Object, context, new Mock<ProxyConfigProvider>().Object, new Mock<IDockerNetworkService>().Object, CreateHubMock().Object, eventBus, TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
     }
 
     [Fact]
