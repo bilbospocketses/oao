@@ -36,7 +36,7 @@
             }
             else
             {
-                <span class="text-muted">loading...</span>
+                <span class="text-muted">@(GpuState.NotFound ? "No NVIDIA graphics card found" : "loading...")</span>
             }
         </div>
     </div>

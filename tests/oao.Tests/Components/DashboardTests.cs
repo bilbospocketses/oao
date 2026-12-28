@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using oao.Web.Components.Layout;
 using oao.Web.Components.Pages;
 using oao.Web.Data;
 using oao.Web.Data.Entities;
@@ -65,6 +66,39 @@ public class DashboardTests
 
         Assert.Equal("CPU", Assert.Single(Texts(page, "td:nth-child(2) small")));
         Assert.DoesNotContain("FP16", page.Markup);
+    }
+
+    [Fact]
+    public async Task Dashboard_WithoutAGpu_SaysSo()
+    {
+        await using var context = await CreateContextAsync("User", withModels: false);
+        var page = context.Render<Dashboard>();
+        Assert.Contains("loading...", page.Markup);
+
+        context.Services.GetRequiredService<GpuMetricsState>().MarkNotFound();
+
+        page.WaitForAssertion(
+            () => Assert.Contains("No NVIDIA graphics card found", page.Markup),
+            timeout: TimeSpan.FromMinutes(2));
+        Assert.DoesNotContain("loading...", page.Markup);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Menu_WithoutAGpu_SaysSo(bool knownBeforeTheMenuOpens)
+    {
+        await using var context = await CreateContextAsync("User", withModels: false);
+        var gpuState = context.Services.GetRequiredService<GpuMetricsState>();
+        if (knownBeforeTheMenuOpens)
+            gpuState.MarkNotFound();
+
+        var menu = context.Render<NavMenu>();
+        gpuState.MarkNotFound();
+
+        menu.WaitForAssertion(
+            () => Assert.Equal("GPU: none found", menu.Find("#gpu-indicator").TextContent),
+            timeout: TimeSpan.FromMinutes(2));
     }
 
     private static string[] Texts(IRenderedComponent<Dashboard> page, string selector) =>

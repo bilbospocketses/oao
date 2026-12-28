@@ -43,7 +43,7 @@
     protected override void OnInitialized()
     {
         GpuState.OnChange += UpdateGpuInfo;
-        if (GpuState.MemoryTotalMb > 0)
+        if (GpuState.MemoryTotalMb > 0 || GpuState.NotFound)
         {
             UpdateGpuInfo();
         }
@@ -54,7 +54,9 @@
         var memPercent = GpuState.MemoryTotalMb > 0
             ? (int)(100.0 * GpuState.MemoryUsedMb / GpuState.MemoryTotalMb)
             : 0;
-        _gpuInfo = $"Mem: {memPercent}%  Cores: {GpuState.UtilizationPercent}%";
+        _gpuInfo = GpuState.NotFound
+            ? "GPU: none found"
+            : $"Mem: {memPercent}%  Cores: {GpuState.UtilizationPercent}%";
         _ = InvokeAsync(() =>
         {
             try { StateHasChanged(); }

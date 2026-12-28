@@ -303,6 +303,114 @@ public class HealthMonitorServiceTests
         Assert.Equal(ModelStatus.Running, updated.Status);
     }
 
+    [Fact]
+    public async Task CheckHealth_WhileLoading_DoesNotCountFailures()
+    {
+        var (service, _, statusAsync) = await CreateUnansweringModelAsync(startedMinutesAgo: 1, containerRunning: true);
+
+        for (int i = 0; i < 6; i++)
+            await service.CheckHealthAsync();
+
+        Assert.Equal(ModelStatus.Running, await statusAsync());
+    }
+
+    [Fact]
+    public async Task CheckHealth_AfterTheAllowance_CountsFailures()
+    {
+        var (service, containers, statusAsync) = await CreateUnansweringModelAsync(startedMinutesAgo: 11, containerRunning: true);
+
+        for (int i = 0; i < 5; i++)
+            await service.CheckHealthAsync();
+
+        Assert.Equal(ModelStatus.Error, await statusAsync());
+        containers.Verify(c => c.InspectContainerAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task CheckHealth_ContainerExitedWhileLoading_IsAnError()
+    {
+        var (service, _, statusAsync) = await CreateUnansweringModelAsync(startedMinutesAgo: 1, containerRunning: false);
+
+        for (int i = 0; i < 5; i++)
+            await service.CheckHealthAsync();
+
+        Assert.Equal(ModelStatus.Error, await statusAsync());
+    }
+
+    [Fact]
+    public async Task CheckHealth_WhileLoading_ForgetsEarlierFailures()
+    {
+        var (service, containers, statusAsync) = await CreateUnansweringModelAsync(startedMinutesAgo: 1, containerRunning: false);
+        for (int i = 0; i < 4; i++)
+            await service.CheckHealthAsync();
+
+        SetContainerRunning(containers, true);
+        await service.CheckHealthAsync();
+        SetContainerRunning(containers, false);
+        for (int i = 0; i < 4; i++)
+            await service.CheckHealthAsync();
+
+        Assert.Equal(ModelStatus.Running, await statusAsync());
+    }
+
+    [Fact]
+    public void GpuState_NotFound_ClearsWhenMetricsArrive_AndIsIgnoredAfterThem()
+    {
+        var state = new GpuMetricsState();
+        var changes = 0;
+        state.OnChange += () => changes++;
+        Assert.False(state.NotFound);
+
+        state.MarkNotFound();
+        state.MarkNotFound();
+        Assert.True(state.NotFound);
+        Assert.Equal(1, changes);
+
+        state.Update(new GpuMetricsEvent(4096, 12288, 50));
+        Assert.False(state.NotFound);
+        Assert.Equal(2, changes);
+
+        state.MarkNotFound();
+        Assert.False(state.NotFound);
+        Assert.Equal(2, changes);
+    }
+
+    private static async Task<(HealthMonitorService service, Mock<IContainerOperations> containers, Func<Task<ModelStatus>> statusAsync)>
+        CreateUnansweringModelAsync(int startedMinutesAgo, bool containerRunning)
+    {
+        var context = CreateInMemoryContext();
+        context.ModelProfiles.Add(new ModelProfile
+        {
+            Name = "loading",
+            CheckpointPath = @"D:\path",
+            ImageTag = "fishaudio/fish-speech:server-cuda",
+            HostPort = 9001,
+            ContainerId = "container-1",
+            Status = ModelStatus.Running,
+            LastStartedAt = DateTimeOffset.UtcNow.AddMinutes(-startedMinutesAgo)
+        });
+        await context.SaveChangesAsync();
+
+        var mockTts = new Mock<ITtsClientService>();
+        mockTts.Setup(t => t.GetHealthAsync(It.IsAny<string>())).ReturnsAsync(false);
+
+        var containers = new Mock<IContainerOperations>();
+        SetContainerRunning(containers, containerRunning);
+        var mockDocker = new Mock<IDockerClient>();
+        mockDocker.Setup(d => d.Containers).Returns(containers.Object);
+
+        var (hubMock, gpuState) = CreateHubMocks();
+        var service = new HealthMonitorService(
+            CreateScopeFactory(context, mockTts.Object), mockDocker.Object, CreateConfig(),
+            NullLogger<HealthMonitorService>.Instance, hubMock.Object, gpuState, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance));
+
+        return (service, containers, async () => (await context.ModelProfiles.SingleAsync()).Status);
+    }
+
+    private static void SetContainerRunning(Mock<IContainerOperations> containers, bool running) =>
+        containers.Setup(c => c.InspectContainerAsync("container-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContainerInspectResponse { State = new ContainerState { Running = running } });
+
     private static (Mock<IHubContext<OrchestratorHub>> hubMock, GpuMetricsState gpuState) CreateHubMocks()
     {
         var hubMock = new Mock<IHubContext<OrchestratorHub>>();
