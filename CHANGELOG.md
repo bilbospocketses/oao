@@ -10,6 +10,7 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 
 ### Changed
 - Declare the default Fish Speech Docker image and check its declaration in CI so it stays visible to the Docker image keep tools.
+- Use the Fish Speech v3.0.0-beta images by default: `server-cuda-v3.0.0-beta`, and `server-cpu-v3.0.0-beta` for the CPU (new setting `oao:DefaultCpuImageTag`). An existing install keeps the image named in its own `appsettings.json`.
 
 ## [0.7.0] - 2026-12-27
 
