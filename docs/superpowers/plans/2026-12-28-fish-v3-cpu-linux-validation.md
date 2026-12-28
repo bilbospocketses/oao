@@ -200,7 +200,7 @@ Exact copy. Checkbox label: `Run on CPU (no graphics card)`. Hint below it: `Muc
 
 Results go in `/data/scratch/claude/live/oao-validation/`, one log per row, from the committed branch head. A fault found here is fixed on the branch with a test and the row is run again.
 
-- [ ] **Row 1, this PC:** the published app in its own folder and data under `/data/scratch/claude/live/oao-validation/`: setup, CPU deploy, a voice, speech in every offered format, a cancelled job, GPU figures on the dashboard, `nvidia-smi` in a container with a GPU request, then the same as a temporary systemd service.
+- [ ] **Row 1, this PC:** the published app in its own folder and data under `/data/scratch/claude/live/oao-validation/`: setup, CPU deploy, a voice, speech in every offered format, a canceled job, GPU figures on the dashboard, `nvidia-smi` in a container with a GPU request, then the same as a temporary systemd service.
 - [ ] **Row 2, Ubuntu virtual machine:** LINUX-SETUP as written with the `oao` account, CPU mode, one sentence, and a reboot after which the service answers.
 - [ ] **Row 3, Fedora virtual machine:** the same, with SELinux enforcing.
 - [ ] **Row 4, Alpine:** build, start, setup page shown.
