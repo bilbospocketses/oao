@@ -96,6 +96,23 @@
                 <div class="alert alert-danger">@_error</div>
             }
 
+            @{ var isDownloadingImage = _isDeploying && DownloadSvc.IsDockerPulling; }
+            @if (isDownloadingImage || _imageDownloadFailed)
+            {
+                <div class="mb-3">
+                    @if (isDownloadingImage)
+                    {
+                        <strong>Downloading the Docker image. Keep this page open.</strong>
+                    }
+                    <div class="mt-2 bg-dark border border-secondary rounded p-2" style="height: 150px; overflow-y: auto; font-family: monospace; font-size: 0.8em;">
+                        @foreach (var line in DownloadSvc.GetDockerPullOutput())
+                        {
+                            <div>@line</div>
+                        }
+                    </div>
+                </div>
+            }
+
             <button type="submit" class="btn btn-primary w-100" disabled="@_isDeploying">
                 @if (_isDeploying)
                 {
@@ -117,6 +134,7 @@
     private DeployForm _form = new();
     private ModelProfile? _activeModel;
     private bool _isDeploying;
+    private bool _imageDownloadFailed;
     private bool _modelPresent;
     private string _defaultGpuImage = "";
     private string _defaultCpuImage = "";
@@ -159,6 +177,7 @@
     private async Task HandleDeploy()
     {
         _error = null;
+        _imageDownloadFailed = false;
 
         await using var db = await DbFactory.CreateDbContextAsync();
 
@@ -188,24 +207,35 @@
             return;
         }
 
+        // Taken now, because the form can still be edited during the download.
+        var profile = new ModelProfile
+        {
+            Name = _form.Name!.Trim(),
+            CheckpointPath = _form.CheckpointPath!.Trim(),
+            ImageTag = _form.ImageTag!.Trim(),
+            UseCpu = _form.UseCpu,
+            EnableHalf = _form.EnableHalf,
+            CudaAllocConf = string.IsNullOrWhiteSpace(_form.CudaAllocConf)
+                ? null : _form.CudaAllocConf.Trim(),
+            Status = ModelStatus.Created
+        };
+
         _isDeploying = true;
         try
         {
-            var port = await ConfigService.AllocatePortAsync();
-
-            var profile = new ModelProfile
+            var closed = _disposeCts.Token;
+            var imageError = await DownloadSvc.EnsureDockerImageAsync(
+                profile.ImageTag,
+                () => { if (!closed.IsCancellationRequested) _ = InvokeAsync(StateHasChanged); },
+                closed);
+            if (imageError is not null)
             {
-                Name = _form.Name!.Trim(),
-                CheckpointPath = _form.CheckpointPath!.Trim(),
-                ImageTag = _form.ImageTag!.Trim(),
-                HostPort = port,
-                UseCpu = _form.UseCpu,
-                EnableHalf = _form.EnableHalf,
-                CudaAllocConf = string.IsNullOrWhiteSpace(_form.CudaAllocConf)
-                    ? null : _form.CudaAllocConf.Trim(),
-                Status = ModelStatus.Created
-            };
+                _error = imageError;
+                _imageDownloadFailed = imageError == DownloadSvc.DockerPullError;
+                return;
+            }
 
+            profile.HostPort = await ConfigService.AllocatePortAsync();
             db.ModelProfiles.Add(profile);
             await db.SaveChangesAsync();
 

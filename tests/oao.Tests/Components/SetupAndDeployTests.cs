@@ -17,7 +17,7 @@ namespace oao.Tests.Components;
 public sealed class SetupAndDeployTests : IDisposable
 {
     // Only reached when a page hangs.
-    private static readonly TimeSpan WaitLimit = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan HangTimeout = TimeSpan.FromMinutes(2);
 
     private readonly string _folder = Directory.CreateTempSubdirectory("oao-setup-deploy-").FullName;
     private readonly FakeSetupDownloadService _downloads = new();
@@ -49,7 +49,7 @@ public sealed class SetupAndDeployTests : IDisposable
         page.Find("#setup-use-cpu").Change(true);
         page.WaitForAssertion(() => Assert.Equal(
             [PlatformDefaults.DefaultImageTag, PlatformDefaults.DefaultCpuImageTag],
-            _downloads.LookedUpImages), WaitLimit);
+            _downloads.LookedUpImages), HangTimeout);
         Button(page, "Download Docker Image").Click();
 
         Assert.Equal([PlatformDefaults.DefaultCpuImageTag], _downloads.PulledImages);
@@ -57,7 +57,7 @@ public sealed class SetupAndDeployTests : IDisposable
 
         _downloads.FinishPull();
         page.WaitForAssertion(() =>
-            Assert.False(page.Find("#setup-use-cpu").HasAttribute("disabled")), WaitLimit);
+            Assert.False(page.Find("#setup-use-cpu").HasAttribute("disabled")), HangTimeout);
         Assert.Contains("Docker image already available.", page.Markup);
     }
 
@@ -68,11 +68,11 @@ public sealed class SetupAndDeployTests : IDisposable
         var page = RenderSetupAtStep3(context);
         Button(page, "Download Docker Image").Click();
         _downloads.FinishPull();
-        page.WaitForAssertion(() => Assert.Contains("Docker image already available.", page.Markup), WaitLimit);
+        page.WaitForAssertion(() => Assert.Contains("Docker image already available.", page.Markup), HangTimeout);
 
         page.Find("#setup-use-cpu").Change(true);
 
-        page.WaitForAssertion(() => Button(page, "Download Docker Image"), WaitLimit);
+        page.WaitForAssertion(() => Button(page, "Download Docker Image"), HangTimeout);
         Assert.DoesNotContain("Docker image already available.", page.Markup);
         Assert.DoesNotContain("Docker image downloaded successfully.", page.Markup);
     }
@@ -140,7 +140,54 @@ public sealed class SetupAndDeployTests : IDisposable
             var model = Assert.Single(Models(context));
             Assert.True(model.UseCpu);
             Assert.Equal(PlatformDefaults.DefaultCpuImageTag, model.ImageTag);
-        }, WaitLimit);
+        }, HangTimeout);
+    }
+
+    [Fact]
+    public async Task Deploy_MissingImage_ShowsTheDownload_ThenDeploys()
+    {
+        await using var context = CreateContext();
+        var orchestrator = Mock.Get(context.Services.GetRequiredService<IDockerOrchestratorService>());
+        var page = RenderDeployWithAName(context);
+
+        page.Find("form").Submit();
+        page.WaitForAssertion(() => Assert.Contains(
+            "Downloading the Docker image. Keep this page open.", page.Markup), HangTimeout);
+        _downloads.AddPullOutput("v3.0.0-beta: Pulling from fishaudio/fish-speech");
+        page.WaitForAssertion(() => Assert.Contains(
+            "v3.0.0-beta: Pulling from fishaudio/fish-speech", page.Markup), HangTimeout);
+        Assert.True(page.Find("button[type=submit]").HasAttribute("disabled"));
+        Assert.Empty(Models(context));
+        orchestrator.Verify(o => o.SwapModelAsync(It.IsAny<ModelProfile>()), Times.Never);
+
+        // Too late for this deployment, which keeps the image it was started with.
+        page.Find("#deploy-image-tag").Change("example/other:1");
+        _downloads.FinishPull();
+
+        page.WaitForAssertion(() => orchestrator.Verify(
+            o => o.SwapModelAsync(It.IsAny<ModelProfile>()), Times.Once), HangTimeout);
+        Assert.Equal([PlatformDefaults.DefaultImageTag], _downloads.PulledImages);
+        Assert.Equal(PlatformDefaults.DefaultImageTag, Assert.Single(Models(context)).ImageTag);
+    }
+
+    [Fact]
+    public async Task Deploy_FailedDownload_ShowsTheErrorAndCreatesNoModel()
+    {
+        await using var context = CreateContext();
+        var page = RenderDeployWithAName(context);
+
+        page.Find("form").Submit();
+        page.WaitForAssertion(() => Assert.Contains("Keep this page open.", page.Markup), HangTimeout);
+        _downloads.AddPullOutput("no space left on device");
+        _downloads.FinishPull("Docker image pull failed. Check the output for details.");
+
+        page.WaitForAssertion(() => Assert.Equal(
+            "Docker image pull failed. Check the output for details.",
+            page.Find(".alert-danger").TextContent), HangTimeout);
+        Assert.Contains("no space left on device", page.Markup);
+        Assert.DoesNotContain("Keep this page open.", page.Markup);
+        Assert.False(page.Find("button[type=submit]").HasAttribute("disabled"));
+        Assert.Empty(Models(context));
     }
 
     private IRenderedComponent<Setup> RenderSetupAtStep3(BunitContext context)
@@ -148,9 +195,9 @@ public sealed class SetupAndDeployTests : IDisposable
         var page = context.Render<Setup>();
         page.Find("#setup-root-dir").Change(_folder);
         Button(page, "Next").Click();
-        page.WaitForAssertion(() => Assert.Contains("Step 2 of 7", page.Markup), WaitLimit);
+        page.WaitForAssertion(() => Assert.Contains("Step 2 of 7", page.Markup), HangTimeout);
         Button(page, "Next").Click();
-        page.WaitForAssertion(() => Button(page, "Download Docker Image"), WaitLimit);
+        page.WaitForAssertion(() => Button(page, "Download Docker Image"), HangTimeout);
         return page;
     }
 

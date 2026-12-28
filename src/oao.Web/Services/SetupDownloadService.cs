@@ -12,13 +12,15 @@ public partial class SetupDownloadService
 {
     private readonly ILogger<SetupDownloadService> _logger;
     private Process? _modelDownloadProcess;
-    private Process? _dockerPullProcess;
+    private volatile bool _dockerPulling;
     private readonly List<string> _modelDownloadOutput = new();
     private readonly List<string> _dockerPullOutput = new();
     private readonly object _lock = new();
+    private readonly SemaphoreSlim _ensureImageGate = new(1, 1);
+    private static readonly TimeSpan DockerPullPollInterval = TimeSpan.FromMilliseconds(500);
 
     public bool IsModelDownloading => _modelDownloadProcess is not null;
-    public virtual bool IsDockerPulling => _dockerPullProcess is not null;
+    public virtual bool IsDockerPulling => _dockerPulling;
     public bool ModelDownloadCompleted { get; private set; }
     public virtual bool DockerPullCompleted { get; private set; }
     public string? ModelDownloadError { get; private set; }
@@ -251,18 +253,78 @@ public partial class SetupDownloadService
         DockerPullError = null;
         lock (_lock) { _dockerPullOutput.Clear(); }
 
-        _dockerPullProcess = StartBackgroundProcess(
-            "docker", new[] { "pull", imageTag },
-            _dockerPullOutput,
-            onOutput,
-            exitCode =>
+        // Set before the start: a download that ends at once clears it from another thread.
+        _dockerPulling = true;
+        try
+        {
+            StartBackgroundProcess(
+                "docker", new[] { "pull", imageTag },
+                _dockerPullOutput,
+                onOutput,
+                exitCode =>
+                {
+                    if (exitCode == 0)
+                        DockerPullCompleted = true;
+                    else
+                        DockerPullError = "Docker image pull failed. Check the output for details.";
+                    _dockerPulling = false;
+                });
+        }
+        catch
+        {
+            _dockerPulling = false;
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Downloads the image unless it is present, waiting for a download that is already running.
+    /// Returns null when the image is present or was downloaded, otherwise the error to show.
+    /// </summary>
+    public virtual async Task<string?> EnsureDockerImageAsync(
+        string imageTag, Action? onOutput, CancellationToken ct)
+    {
+        var (available, dockerError) = await CheckDockerAsync();
+        if (!available)
+            return dockerError ?? PlatformDefaults.DockerNotRespondingHint;
+
+        // One caller at a time, so the result read at the end belongs to this caller's download.
+        while (!await _ensureImageGate.WaitAsync(DockerPullPollInterval, ct))
+            onOutput?.Invoke();
+        try
+        {
+            await WaitForDockerPullAsync(onOutput, ct);
+            if (await IsDockerImagePresentAsync(imageTag))
+                return null;
+
+            try
             {
-                if (exitCode == 0)
-                    DockerPullCompleted = true;
-                else
-                    DockerPullError = "Docker image pull failed. Check the output for details.";
-                _dockerPullProcess = null;
-            });
+                StartDockerPull(imageTag, onOutput);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not start the download of Docker image {ImageTag}", imageTag);
+                return ex.Message;
+            }
+
+            await WaitForDockerPullAsync(onOutput, ct);
+            return DockerPullCompleted
+                ? null
+                : DockerPullError ?? "Docker image pull failed. Check the output for details.";
+        }
+        finally
+        {
+            _ensureImageGate.Release();
+        }
+    }
+
+    private async Task WaitForDockerPullAsync(Action? onOutput, CancellationToken ct)
+    {
+        while (IsDockerPulling)
+        {
+            onOutput?.Invoke();
+            await Task.Delay(DockerPullPollInterval, ct);
+        }
     }
 
     public List<string> GetModelDownloadOutput()
@@ -270,7 +332,7 @@ public partial class SetupDownloadService
         lock (_lock) { return _modelDownloadOutput.ToList(); }
     }
 
-    public List<string> GetDockerPullOutput()
+    public virtual List<string> GetDockerPullOutput()
     {
         lock (_lock) { return _dockerPullOutput.ToList(); }
     }
