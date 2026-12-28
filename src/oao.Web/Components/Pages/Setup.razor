@@ -10,6 +10,7 @@
 @inject NavigationManager Nav
 @inject SetupDownloadService DownloadSvc
 @inject SetupSettingsService SettingsSvc
+@inject ILogger<Setup> Logger
 @layout EmptyLayout
 
 <PageTitle>Setup — Open Audio Orchestrator</PageTitle>
@@ -549,8 +550,9 @@
         {
             try
             {
-                if (!Directory.Exists(dir))
-                    Directory.CreateDirectory(dir);
+                SharedFolders.Prepare(dir, Logger);
+                // Prepare only logs a failure. If the folder is still missing, this throws the reason.
+                Directory.CreateDirectory(dir);
             }
             catch (Exception ex)
             {

@@ -39,6 +39,37 @@ public sealed class SetupAndDeployTests : IDisposable
     }
 
     [Fact]
+    public async Task Setup_OpensTheThreeFoldersToTheirGroupOnLinux()
+    {
+        await using var context = CreateContext();
+
+        RenderSetupAtStep3(context);
+
+        foreach (var path in new[] { "Checkpoints", "References", "Output" }.Select(f => Path.Combine(_folder, f)))
+        {
+            Assert.True(Directory.Exists(path));
+            if (!OperatingSystem.IsWindows())
+                Assert.True(File.GetUnixFileMode(path).HasFlag(UnixFileMode.GroupWrite | UnixFileMode.SetGroup));
+        }
+    }
+
+    [Fact]
+    public async Task Setup_AFolderThatCannotBeCreated_SaysWhichAndStays()
+    {
+        await using var context = CreateContext();
+        var path = Path.Combine(_folder, "References");
+        await File.WriteAllTextAsync(path, "a file where the folder should be");
+        var page = context.Render<Setup>();
+        page.Find("#setup-root-dir").Change(_folder);
+
+        Button(page, "Next").Click();
+
+        page.WaitForAssertion(() => Assert.StartsWith(
+            $"Could not create directory '{path}': ", page.Find(".alert-danger").TextContent), HangTimeout);
+        Assert.Contains("Step 1 of 7", page.Markup);
+    }
+
+    [Fact]
     public async Task Setup_RunOnCpu_DownloadsTheCpuImage()
     {
         await using var context = CreateContext();

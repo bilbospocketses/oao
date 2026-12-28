@@ -21,7 +21,7 @@ public class DefaultDataRootTests
     public void ContainerConfig_MountsTheDefaultFolders(string? dataRoot)
     {
         using var context = CreateContext();
-        var service = new ContainerConfigService(CreateConfig(dataRoot), context);
+        var service = new ContainerConfigService(CreateConfig(dataRoot), context, NullLogger<ContainerConfigService>.Instance);
 
         var result = service.BuildCreateParams(new ModelProfile
         {

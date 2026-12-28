@@ -96,6 +96,7 @@ public class DockerOrchestratorService : IDockerOrchestratorService
             }
         }
 
+        _configService.PrepareSharedFolders();
         var createParams = _configService.BuildCreateParams(tracked);
         var response = await _docker.Containers.CreateContainerAsync(createParams);
         tracked.ContainerId = response.ID;

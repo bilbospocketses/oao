@@ -10,20 +10,33 @@ public class ContainerConfigService : IContainerConfigService
 {
     private readonly IConfiguration _config;
     private readonly AppDbContext _context;
+    private readonly ILogger<ContainerConfigService> _logger;
     private readonly string _networkName;
 
-    public ContainerConfigService(IConfiguration config, AppDbContext context)
+    public ContainerConfigService(
+        IConfiguration config, AppDbContext context, ILogger<ContainerConfigService> logger)
     {
         _config = config;
         _context = context;
+        _logger = logger;
         _networkName = config["oao:DockerNetworkName"] ?? "oao-network";
+    }
+
+    private string DataRoot => PlatformDefaults.ConfigValueOrDefault(
+        _config["oao:DataRoot"], PlatformDefaults.DataRoot);
+
+    private IEnumerable<string> SharedFolderPaths =>
+        new[] { "Checkpoints", "References", "Output" }.Select(name => Path.Combine(DataRoot, name));
+
+    public void PrepareSharedFolders()
+    {
+        foreach (var path in SharedFolderPaths)
+            SharedFolders.Prepare(path, _logger);
     }
 
     public CreateContainerParameters BuildCreateParams(ModelProfile profile)
     {
-        var dataRoot = PlatformDefaults.ConfigValueOrDefault(
-            _config["oao:DataRoot"], PlatformDefaults.DataRoot);
-
+        var dataRoot = DataRoot;
         var checkpointsRoot = Path.Combine(dataRoot, "Checkpoints");
         var subFolder = Path.GetRelativePath(checkpointsRoot, profile.CheckpointPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         var containerCheckpointPath = $"checkpoints/{subFolder.Replace('\\', '/')}";
@@ -86,6 +99,7 @@ public class ContainerConfigService : IContainerConfigService
                     $@"{Path.Combine(dataRoot, "References")}:/app/references",
                     $@"{Path.Combine(dataRoot, "Output")}:/app/output"
                 },
+                GroupAdd = SharedFolderPaths.Select(SharedFolders.GroupId).OfType<string>().Distinct().ToList(),
                 DeviceRequests = profile.UseCpu ? null : new List<DeviceRequest>
                 {
                     new DeviceRequest

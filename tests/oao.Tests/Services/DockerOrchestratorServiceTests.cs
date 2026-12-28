@@ -106,6 +106,43 @@ public class DockerOrchestratorServiceTests
     }
 
     [Fact]
+    public async Task CreateAndStart_PreparesTheFoldersBeforeTheContainerIsCreated()
+    {
+        using var context = CreateInMemoryContext();
+        var createParams = new CreateContainerParameters { Image = "test" };
+        var mockConfig = new Mock<IContainerConfigService>(MockBehavior.Strict);
+        var containerOps = new Mock<IContainerOperations>(MockBehavior.Strict);
+        var sequence = new MockSequence();
+        mockConfig.InSequence(sequence).Setup(c => c.PrepareSharedFolders());
+        mockConfig.InSequence(sequence).Setup(c => c.BuildCreateParams(It.IsAny<ModelProfile>()))
+            .Returns(createParams);
+        containerOps.InSequence(sequence)
+            .Setup(c => c.CreateContainerAsync(createParams, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CreateContainerResponse { ID = "abc123def456" });
+        containerOps.InSequence(sequence)
+            .Setup(c => c.StartContainerAsync(
+                "abc123def456", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var mockDocker = new Mock<IDockerClient>();
+        mockDocker.Setup(d => d.Containers).Returns(containerOps.Object);
+
+        var profile = new ModelProfile
+        {
+            Name = "test", CheckpointPath = @"D:\path",
+            ImageTag = "fishaudio/fish-speech:server-cuda",
+            HostPort = 9001, Status = ModelStatus.Created
+        };
+        context.ModelProfiles.Add(profile);
+        await context.SaveChangesAsync();
+
+        var service = new DockerOrchestratorService(mockDocker.Object, mockConfig.Object, context, new Mock<ProxyConfigProvider>().Object, new Mock<IDockerNetworkService>().Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
+        await service.CreateAndStartModelAsync(profile);
+
+        mockConfig.Verify(c => c.PrepareSharedFolders(), Times.Once);
+        Assert.Equal(ModelStatus.Running, profile.Status);
+    }
+
+    [Fact]
     public async Task StopModelAsync_StopsContainerAndUpdatesStatus()
     {
         using var context = CreateInMemoryContext();
