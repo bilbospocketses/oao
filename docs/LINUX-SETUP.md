@@ -4,7 +4,7 @@ This guide covers installing and running Open Audio Orchestrator on Linux. For W
 
 ## Prerequisites
 
-You need: Docker, .NET 10 SDK, and Git with Git LFS. To run models on an NVIDIA graphics card, you also need its driver and the NVIDIA Container Toolkit.
+You need: Docker, .NET 10 SDK, and Git with Git LFS. To run models on an NVIDIA graphics card, you also need its driver and the NVIDIA Container Toolkit. A card with 24 GB or more is recommended. If a model stops at startup with an out-of-memory error, run it on the CPU.
 
 ### Without an NVIDIA graphics card
 
