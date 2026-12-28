@@ -50,6 +50,23 @@ public class DashboardTests
         Assert.Equal(links, page.FindAll("a[href='/deploy']").Count);
     }
 
+    [Fact]
+    public async Task Dashboard_ACpuModel_SaysCpuInsteadOfFp16()
+    {
+        await using var context = await CreateContextAsync("User", withModels: true);
+        var factory = context.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            (await db.ModelProfiles.SingleAsync(m => m.Name == "active")).UseCpu = true;
+            await db.SaveChangesAsync();
+        }
+
+        var page = context.Render<Dashboard>();
+
+        Assert.Equal("CPU", Assert.Single(Texts(page, "td:nth-child(2) small")));
+        Assert.DoesNotContain("FP16", page.Markup);
+    }
+
     private static string[] Texts(IRenderedComponent<Dashboard> page, string selector) =>
         page.FindAll(selector).Select(e => e.TextContent.Trim()).ToArray();
 

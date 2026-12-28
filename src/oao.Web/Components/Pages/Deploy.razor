@@ -56,23 +56,32 @@
                 <ValidationMessage For="() => _form.CheckpointPath" />
             </div>
 
+            <div class="mb-3 form-check">
+                <InputCheckbox id="deploy-use-cpu" class="form-check-input" @bind-Value="_form.UseCpu" @bind-Value:after="SwitchDefaultImage" />
+                <label for="deploy-use-cpu" class="form-check-label">Run on CPU (no graphics card)</label>
+                <small class="text-muted d-block">Much slower than a graphics card. Uses the CPU image.</small>
+            </div>
+
             <div class="mb-3">
                 <label for="deploy-image-tag" class="form-label">Image Tag</label>
                 <InputText id="deploy-image-tag" class="form-control" @bind-Value="_form.ImageTag" />
             </div>
 
-            <div class="mb-3">
-                <label for="deploy-cuda-alloc-conf" class="form-label">VRAM Config (optional)</label>
-                <InputText id="deploy-cuda-alloc-conf" class="form-control" @bind-Value="_form.CudaAllocConf"
-                           placeholder="max_split_size_mb:512" />
-                <small class="text-muted">Sets PYTORCH_CUDA_ALLOC_CONF</small>
-            </div>
+            @if (!_form.UseCpu)
+            {
+                <div class="mb-3">
+                    <label for="deploy-cuda-alloc-conf" class="form-label">VRAM Config (optional)</label>
+                    <InputText id="deploy-cuda-alloc-conf" class="form-control" @bind-Value="_form.CudaAllocConf"
+                               placeholder="max_split_size_mb:512" />
+                    <small class="text-muted">Sets PYTORCH_CUDA_ALLOC_CONF</small>
+                </div>
 
-            <div class="mb-3 form-check">
-                <InputCheckbox id="deploy-enable-half" class="form-check-input" @bind-Value="_form.EnableHalf" />
-                <label for="deploy-enable-half" class="form-check-label">Enable FP16 (--half)</label>
-                <small class="text-muted d-block">Recommended for ≤20GB VRAM</small>
-            </div>
+                <div class="mb-3 form-check">
+                    <InputCheckbox id="deploy-enable-half" class="form-check-input" @bind-Value="_form.EnableHalf" />
+                    <label for="deploy-enable-half" class="form-check-label">Enable FP16 (--half)</label>
+                    <small class="text-muted d-block">Recommended for ≤20GB VRAM</small>
+                </div>
+            }
 
             @if (_activeModel is not null)
             {
@@ -109,6 +118,8 @@
     private ModelProfile? _activeModel;
     private bool _isDeploying;
     private bool _modelPresent;
+    private string _defaultGpuImage = "";
+    private string _defaultCpuImage = "";
     private Timer? _deployDownloadTimer;
     private CancellationTokenSource _disposeCts = new();
     private string? _error;
@@ -117,11 +128,13 @@
     {
         var dataRoot = PlatformDefaults.ConfigValueOrDefault(
             Config["oao:DataRoot"], PlatformDefaults.DataRoot);
-        var defaultImage = PlatformDefaults.ConfigValueOrDefault(
+        _defaultGpuImage = PlatformDefaults.ConfigValueOrDefault(
             Config["oao:DefaultImageTag"], PlatformDefaults.DefaultImageTag);
+        _defaultCpuImage = PlatformDefaults.ConfigValueOrDefault(
+            Config["oao:DefaultCpuImageTag"], PlatformDefaults.DefaultCpuImageTag);
 
         _form.CheckpointPath = Path.Combine(dataRoot, "Checkpoints", "s2-pro");
-        _form.ImageTag = defaultImage;
+        _form.ImageTag = _defaultGpuImage;
 
         await using (var db = await DbFactory.CreateDbContextAsync())
         {
@@ -131,6 +144,16 @@
 
         var checkpointsParent = Path.GetDirectoryName(_form.CheckpointPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? _form.CheckpointPath;
         _modelPresent = DownloadSvc.IsModelPresent(checkpointsParent);
+    }
+
+    // A tag the user typed is left alone.
+    private void SwitchDefaultImage()
+    {
+        var (from, to) = _form.UseCpu
+            ? (_defaultGpuImage, _defaultCpuImage)
+            : (_defaultCpuImage, _defaultGpuImage);
+        if (_form.ImageTag == from)
+            _form.ImageTag = to;
     }
 
     private async Task HandleDeploy()
@@ -176,6 +199,7 @@
                 CheckpointPath = _form.CheckpointPath!.Trim(),
                 ImageTag = _form.ImageTag!.Trim(),
                 HostPort = port,
+                UseCpu = _form.UseCpu,
                 EnableHalf = _form.EnableHalf,
                 CudaAllocConf = string.IsNullOrWhiteSpace(_form.CudaAllocConf)
                     ? null : _form.CudaAllocConf.Trim(),
@@ -235,6 +259,8 @@
 
         [System.ComponentModel.DataAnnotations.Required]
         public string? ImageTag { get; set; }
+
+        public bool UseCpu { get; set; }
 
         public string? CudaAllocConf { get; set; }
 

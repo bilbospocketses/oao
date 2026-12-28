@@ -14,8 +14,16 @@ using oao.Web.Services;
 
 namespace oao.Tests.Components;
 
-public class SetupAndDeployTests
+public sealed class SetupAndDeployTests : IDisposable
 {
+    // Only reached when a page hangs.
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromMinutes(2);
+
+    private readonly string _folder = Directory.CreateTempSubdirectory("oao-setup-deploy-").FullName;
+    private readonly FakeSetupDownloadService _downloads = new();
+
+    public void Dispose() => Directory.Delete(_folder, recursive: true);
+
     [Fact]
     public async Task Setup_LetsTheRootAndTheDatabaseNameBeChosen_ButNotTheThreeFolders()
     {
@@ -28,6 +36,45 @@ public class SetupAndDeployTests
             [PlatformDefaults.DataRoot, "oao.db", "Checkpoints", "References", "Output"],
             fields.Select(f => f.GetAttribute("value")));
         Assert.Equal([false, false, true, true, true], fields.Select(f => f.HasAttribute("readonly")));
+    }
+
+    [Fact]
+    public async Task Setup_RunOnCpu_DownloadsTheCpuImage()
+    {
+        await using var context = CreateContext();
+        var page = RenderSetupAtStep3(context);
+        Assert.Equal([PlatformDefaults.DefaultImageTag], _downloads.LookedUpImages);
+        Assert.False(page.Find("#setup-use-cpu").HasAttribute("checked"));
+
+        page.Find("#setup-use-cpu").Change(true);
+        page.WaitForAssertion(() => Assert.Equal(
+            [PlatformDefaults.DefaultImageTag, PlatformDefaults.DefaultCpuImageTag],
+            _downloads.LookedUpImages), WaitLimit);
+        Button(page, "Download Docker Image").Click();
+
+        Assert.Equal([PlatformDefaults.DefaultCpuImageTag], _downloads.PulledImages);
+        Assert.True(page.Find("#setup-use-cpu").HasAttribute("disabled"));
+
+        _downloads.FinishPull();
+        page.WaitForAssertion(() =>
+            Assert.False(page.Find("#setup-use-cpu").HasAttribute("disabled")), WaitLimit);
+        Assert.Contains("Docker image already available.", page.Markup);
+    }
+
+    [Fact]
+    public async Task Setup_SwitchingAfterADownload_OffersTheOtherImage()
+    {
+        await using var context = CreateContext();
+        var page = RenderSetupAtStep3(context);
+        Button(page, "Download Docker Image").Click();
+        _downloads.FinishPull();
+        page.WaitForAssertion(() => Assert.Contains("Docker image already available.", page.Markup), WaitLimit);
+
+        page.Find("#setup-use-cpu").Change(true);
+
+        page.WaitForAssertion(() => Button(page, "Download Docker Image"), WaitLimit);
+        Assert.DoesNotContain("Docker image already available.", page.Markup);
+        Assert.DoesNotContain("Docker image downloaded successfully.", page.Markup);
     }
 
     [Theory]
@@ -44,7 +91,91 @@ public class SetupAndDeployTests
         Assert.Equal(expected, label.ParentElement!.QuerySelector("input")!.GetAttribute("value"));
     }
 
-    private static BunitContext CreateContext(string? imageTag = null)
+    [Fact]
+    public async Task Deploy_RunOnCpu_SwitchesTheImageAndHidesTheGpuFields()
+    {
+        await using var context = CreateContext();
+        var page = context.Render<Deploy>();
+        Assert.False(page.Find("#deploy-use-cpu").HasAttribute("checked"));
+
+        page.Find("#deploy-use-cpu").Change(true);
+
+        Assert.Equal(PlatformDefaults.DefaultCpuImageTag, ImageTag(page));
+        Assert.Empty(page.FindAll("#deploy-enable-half"));
+        Assert.Empty(page.FindAll("#deploy-cuda-alloc-conf"));
+
+        page.Find("#deploy-use-cpu").Change(false);
+
+        Assert.Equal(PlatformDefaults.DefaultImageTag, ImageTag(page));
+        Assert.Single(page.FindAll("#deploy-enable-half"));
+        Assert.Single(page.FindAll("#deploy-cuda-alloc-conf"));
+    }
+
+    [Fact]
+    public async Task Deploy_RunOnCpu_KeepsATagTheUserTyped()
+    {
+        await using var context = CreateContext();
+        var page = context.Render<Deploy>();
+        page.Find("#deploy-image-tag").Change("example/own:1");
+
+        page.Find("#deploy-use-cpu").Change(true);
+        Assert.Equal("example/own:1", ImageTag(page));
+
+        page.Find("#deploy-use-cpu").Change(false);
+        Assert.Equal("example/own:1", ImageTag(page));
+    }
+
+    [Fact]
+    public async Task Deploy_RunOnCpu_IsSavedWithTheModel()
+    {
+        await using var context = CreateContext();
+        _downloads.AddImage(PlatformDefaults.DefaultCpuImageTag);
+        var page = RenderDeployWithAName(context);
+        page.Find("#deploy-use-cpu").Change(true);
+
+        page.Find("form").Submit();
+
+        page.WaitForAssertion(() =>
+        {
+            var model = Assert.Single(Models(context));
+            Assert.True(model.UseCpu);
+            Assert.Equal(PlatformDefaults.DefaultCpuImageTag, model.ImageTag);
+        }, WaitLimit);
+    }
+
+    private IRenderedComponent<Setup> RenderSetupAtStep3(BunitContext context)
+    {
+        var page = context.Render<Setup>();
+        page.Find("#setup-root-dir").Change(_folder);
+        Button(page, "Next").Click();
+        page.WaitForAssertion(() => Assert.Contains("Step 2 of 7", page.Markup), WaitLimit);
+        Button(page, "Next").Click();
+        page.WaitForAssertion(() => Button(page, "Download Docker Image"), WaitLimit);
+        return page;
+    }
+
+    private IRenderedComponent<Deploy> RenderDeployWithAName(BunitContext context)
+    {
+        Directory.CreateDirectory(Path.Combine(_folder, "Checkpoints", "s2-pro"));
+        var page = context.Render<Deploy>();
+        page.Find("#deploy-model-name").Change("narrator");
+        return page;
+    }
+
+    private static AngleSharp.Dom.IElement Button<T>(IRenderedComponent<T> page, string text)
+        where T : Microsoft.AspNetCore.Components.IComponent =>
+        Assert.Single(page.FindAll("button"), b => b.TextContent.Trim().StartsWith(text));
+
+    private static string? ImageTag(IRenderedComponent<Deploy> page) =>
+        page.Find("#deploy-image-tag").GetAttribute("value");
+
+    private static List<ModelProfile> Models(BunitContext context)
+    {
+        using var db = context.Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContext();
+        return db.ModelProfiles.ToList();
+    }
+
+    private BunitContext CreateContext(string? imageTag = null)
     {
         var context = new BunitContext();
         var services = context.Services;
@@ -53,14 +184,18 @@ public class SetupAndDeployTests
         services.AddDbContextFactory<AppDbContext>(o => o.UseInMemoryDatabase(database), ServiceLifetime.Scoped);
         services.AddIdentityCore<AppUser>().AddRoles<IdentityRole>().AddEntityFrameworkStores<AppDbContext>();
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["oao:DefaultImageTag"] = imageTag })
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["oao:DefaultImageTag"] = imageTag,
+                ["oao:DataRoot"] = _folder
+            })
             .Build());
         services.AddSingleton(new Mock<IWebHostEnvironment>().Object);
         services.AddSingleton(new Mock<ITotpService>().Object);
         services.AddSingleton(new Mock<IDockerOrchestratorService>().Object);
         services.AddSingleton(new Mock<IContainerConfigService>().Object);
         services.AddSingleton<IDataProtectionProvider, EphemeralDataProtectionProvider>();
-        services.AddSingleton<SetupDownloadService>();
+        services.AddSingleton<SetupDownloadService>(_downloads);
         services.AddSingleton<SetupSettingsService>();
         return context;
     }

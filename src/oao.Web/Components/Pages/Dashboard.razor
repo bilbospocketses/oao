@@ -78,7 +78,7 @@ else
                         @if (model.Status == ModelStatus.Running)
                         {
                             <small class="text-muted ms-2">
-                                FP16 @(model.EnableHalf ? "on" : "off")
+                                @(model.UseCpu ? "CPU" : $"FP16 {(model.EnableHalf ? "on" : "off")}")
                                 @if (model.LastStartedAt.HasValue)
                                 {
                                     <text> · Started @model.LastStartedAt.Value.ToLocalTime().ToString("g")</text>

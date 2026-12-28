@@ -18,11 +18,11 @@ public partial class SetupDownloadService
     private readonly object _lock = new();
 
     public bool IsModelDownloading => _modelDownloadProcess is not null;
-    public bool IsDockerPulling => _dockerPullProcess is not null;
+    public virtual bool IsDockerPulling => _dockerPullProcess is not null;
     public bool ModelDownloadCompleted { get; private set; }
-    public bool DockerPullCompleted { get; private set; }
+    public virtual bool DockerPullCompleted { get; private set; }
     public string? ModelDownloadError { get; private set; }
-    public string? DockerPullError { get; private set; }
+    public virtual string? DockerPullError { get; private set; }
     public bool HasActiveDownloads => IsModelDownloading || IsDockerPulling;
 
     // Docker image tags: [registry/]name[:tag] — alphanumeric, dots, hyphens, underscores, slashes, colons
@@ -84,7 +84,7 @@ public partial class SetupDownloadService
         }
     }
 
-    public async Task<(bool available, string? error)> CheckDockerAsync()
+    public virtual async Task<(bool available, string? error)> CheckDockerAsync()
     {
         try
         {
@@ -99,7 +99,7 @@ public partial class SetupDownloadService
         }
     }
 
-    public async Task<bool> IsDockerImagePresentAsync(string imageTag)
+    public virtual async Task<bool> IsDockerImagePresentAsync(string imageTag)
     {
         try
         {
@@ -113,7 +113,7 @@ public partial class SetupDownloadService
         }
     }
 
-    public bool IsModelPresent(string checkpointsDir)
+    public virtual bool IsModelPresent(string checkpointsDir)
     {
         var s2ProPath = Path.Combine(checkpointsDir, "s2-pro");
         return Directory.Exists(s2ProPath) && Directory.GetFiles(s2ProPath).Length > 0;
@@ -123,7 +123,7 @@ public partial class SetupDownloadService
     /// Validates local s2-pro model files against the HuggingFace repository.
     /// Returns a result indicating whether all files are present and the correct size.
     /// </summary>
-    public async Task<ModelValidationResult> ValidateModelAsync(string checkpointsDir)
+    public virtual async Task<ModelValidationResult> ValidateModelAsync(string checkpointsDir)
     {
         var s2ProPath = Path.Combine(checkpointsDir, "s2-pro");
 
@@ -241,7 +241,7 @@ public partial class SetupDownloadService
             workingDir: workingDir);
     }
 
-    public void StartDockerPull(string imageTag, Action? onOutput = null)
+    public virtual void StartDockerPull(string imageTag, Action? onOutput = null)
     {
         if (IsDockerPulling) return;
 
