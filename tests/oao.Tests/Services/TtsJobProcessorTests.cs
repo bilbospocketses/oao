@@ -763,6 +763,37 @@ public class TtsJobProcessorTests : IDisposable
     }
 
     [Fact]
+    public async Task PromoteToGenerationLog_SavesBeforeItAnnounces()
+    {
+        // A page that hears of the finished job reads the database at once.
+        var context = CreateInMemoryContext();
+        var model = CreateRunningModel();
+        context.ModelProfiles.Add(model);
+        await context.SaveChangesAsync();
+        context.TtsJobs.Add(CreateJob(model.Id, TtsJobStatus.Processing, "saved-first.wav"));
+        await context.SaveChangesAsync();
+        await File.WriteAllBytesAsync(Path.Combine(_outputPath, "saved-first.wav"), new byte[5000]);
+
+        var eventBus = new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance);
+        var unsavedAt = new List<string>();
+        var promoted = NewSignal();
+        eventBus.OnTtsJobStatus += evt =>
+        {
+            if (context.ChangeTracker.HasChanges()) unsavedAt.Add(evt.Status);
+        };
+        eventBus.OnTtsNotification += _ =>
+        {
+            if (context.ChangeTracker.HasChanges()) unsavedAt.Add("notification");
+            promoted.TrySetResult();
+        };
+
+        await RunUntilAsync(CreateProcessor(context, eventBus), promoted.Task, "the completion notification");
+
+        Assert.Empty(unsavedAt);
+        Assert.Single(context.GenerationLogs);
+    }
+
+    [Fact]
     public async Task PromoteToGenerationLog_TruncatesLongInputTextInNotification()
     {
         // Arrange

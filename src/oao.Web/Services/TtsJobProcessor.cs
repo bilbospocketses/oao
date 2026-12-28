@@ -86,8 +86,7 @@ public class TtsJobProcessor : BackgroundService
             {
                 // File written during restart — promote to completed
                 _logger.LogInformation("Recovering completed job {JobId} — output file exists", job.Id);
-                PromoteToGenerationLog(db, job);
-                await db.SaveChangesAsync(CancellationToken.None);
+                await PromoteToGenerationLogAsync(db, job);
                 continue;
             }
 
@@ -231,8 +230,7 @@ public class TtsJobProcessor : BackgroundService
                             _logger.LogInformation("Job {JobId} completed — output file found ({Size} bytes)", job.Id, fileSize);
                             await Task.Delay(1000, CancellationToken.None);
                             var duration = (long)(DateTimeOffset.UtcNow - startTime).TotalMilliseconds;
-                            PromoteToGenerationLog(db, job, duration);
-                            await db.SaveChangesAsync(CancellationToken.None);
+                            await PromoteToGenerationLogAsync(db, job, duration);
                             return;
                         }
                         else
@@ -262,8 +260,7 @@ public class TtsJobProcessor : BackgroundService
                 _logger.LogInformation("Job {JobId} completed — output file found during recovery", job.Id);
                 await Task.Delay(1000, CancellationToken.None);
                 var duration = (long)(DateTimeOffset.UtcNow - startTime).TotalMilliseconds;
-                PromoteToGenerationLog(db, job, duration);
-                await db.SaveChangesAsync(CancellationToken.None);
+                await PromoteToGenerationLogAsync(db, job, duration);
                 return;
             }
 
@@ -358,7 +355,7 @@ public class TtsJobProcessor : BackgroundService
         }
     }
 
-    private void PromoteToGenerationLog(AppDbContext db, TtsJob job, long durationMs = 0)
+    private async Task PromoteToGenerationLogAsync(AppDbContext db, TtsJob job, long durationMs = 0)
     {
         var log = new GenerationLog
         {
@@ -374,6 +371,8 @@ public class TtsJobProcessor : BackgroundService
 
         db.GenerationLogs.Add(log);
         db.TtsJobs.Remove(job);
+        // Saved first, because the pages read the database as soon as they hear of it.
+        await db.SaveChangesAsync(CancellationToken.None);
 
         _eventBus.RaiseTtsJobStatus(new TtsJobStatusEvent(job.Id, "Completed", null));
 

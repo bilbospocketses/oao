@@ -22,6 +22,7 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 - A model has 10 minutes to load before failed health checks count, so a slow start is no longer shown as an error. A container that exits is still marked `Error`.
 - A model in `Error` no longer takes the health checks and speech jobs of the model that is running, and starting another model now stops it, so it does not keep the graphics card's memory.
 - Without an NVIDIA graphics card, the dashboard and the menu say that none was found instead of `loading...`.
+- A finished speech job is saved before the pages hear of it. The history could miss the new entry until a reload, and the dashboard could keep its buttons disabled.
 
 ## [0.7.0] - 2026-12-27
 
