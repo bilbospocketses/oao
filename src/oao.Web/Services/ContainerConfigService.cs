@@ -41,13 +41,13 @@ public class ContainerConfigService : IContainerConfigService
             $"DECODER_CHECKPOINT_PATH={containerCheckpointPath}/codec.pth"
         };
 
-        if (!string.IsNullOrWhiteSpace(profile.CudaAllocConf))
+        if (!profile.UseCpu && !string.IsNullOrWhiteSpace(profile.CudaAllocConf))
         {
             env.Add($"PYTORCH_CUDA_ALLOC_CONF={profile.CudaAllocConf}");
         }
 
         var cmd = new List<string>();
-        if (profile.EnableHalf)
+        if (!profile.UseCpu && profile.EnableHalf)
         {
             cmd.Add("--half");
         }
@@ -86,7 +86,7 @@ public class ContainerConfigService : IContainerConfigService
                     $@"{Path.Combine(dataRoot, "References")}:/app/references",
                     $@"{Path.Combine(dataRoot, "Output")}:/app/output"
                 },
-                DeviceRequests = new List<DeviceRequest>
+                DeviceRequests = profile.UseCpu ? null : new List<DeviceRequest>
                 {
                     new DeviceRequest
                     {

@@ -15,6 +15,7 @@ public class ModelProfile
     public required string CheckpointPath { get; set; }
     public required string ImageTag { get; set; }
     public int HostPort { get; set; }
+    public bool UseCpu { get; set; }
     public bool EnableHalf { get; set; } = true;
     public string? CudaAllocConf { get; set; }
     public string? ContainerId { get; set; }

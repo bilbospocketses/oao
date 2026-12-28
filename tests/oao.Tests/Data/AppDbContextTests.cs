@@ -89,4 +89,32 @@ public class AppDbContextTests
         var loaded = await context.Users.OfType<AppUser>().FirstAsync(u => u.UserName == "themetest");
         Assert.Equal("dark", loaded.ThemePreference);
     }
+
+    [Fact]
+    public async Task Migration_KeepsExistingModelsOnTheGpu()
+    {
+        var folder = Directory.CreateTempSubdirectory("oao-migration-");
+        try
+        {
+            var options = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite(SqliteDatabaseConfig.BuildConnectionStringForPath(
+                    Path.Combine(folder.FullName, "oao.db"), pooling: false))
+                .Options;
+            await using var context = new AppDbContext(options);
+            await context.Database.MigrateAsync("AddThemePreference");
+            await context.Database.ExecuteSqlAsync(
+                $"""
+                INSERT INTO ModelProfiles (Name, CheckpointPath, ImageTag, HostPort, EnableHalf, Status, CreatedAt)
+                VALUES ('existing', '/checkpoints/s2-pro', 'example/fish-speech:old', 9001, 1, 'Stopped', '2026-04-02 00:00:00+00:00')
+                """);
+
+            await context.Database.MigrateAsync();
+
+            Assert.False((await context.ModelProfiles.SingleAsync()).UseCpu);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
 }

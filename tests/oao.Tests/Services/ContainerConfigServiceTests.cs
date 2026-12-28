@@ -156,6 +156,24 @@ public class ContainerConfigServiceTests
     }
 
     [Fact]
+    public void BuildCreateParams_OnCpu_AsksForNoGpuAndPassesNoGpuSettings()
+    {
+        using var context = CreateInMemoryContext();
+        var service = new ContainerConfigService(CreateConfig(), context);
+        var profile = new ModelProfile
+        {
+            Name = "cpu-test", CheckpointPath = @"D:\path",
+            ImageTag = "fishaudio/fish-speech:server-cpu", HostPort = 9001,
+            UseCpu = true, EnableHalf = true, CudaAllocConf = "max_split_size_mb:512",
+            Status = ModelStatus.Created
+        };
+        var result = service.BuildCreateParams(profile);
+        Assert.True(result.HostConfig.DeviceRequests is null or { Count: 0 });
+        Assert.DoesNotContain("--half", result.Cmd);
+        Assert.DoesNotContain(result.Env, e => e.StartsWith("PYTORCH_CUDA_ALLOC_CONF"));
+    }
+
+    [Fact]
     public async Task AllocatePortAsync_ReturnsFirstAvailablePort()
     {
         using var context = CreateInMemoryContext();
