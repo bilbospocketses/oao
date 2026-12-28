@@ -17,7 +17,9 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 ### Changed
 - CI builds and tests on Linux as well as on Windows. `build-and-test` is now the closing job, and passes only when both succeeded.
 - Declare the default Fish Speech Docker image and check its declaration in CI so it stays visible to the Docker image keep tools.
-- Use the Fish Speech v3.0.0-beta images by default: `server-cuda-v3.0.0-beta`, and `server-cpu-v3.0.0-beta` for the CPU (new setting `oao:DefaultCpuImageTag`). An existing install keeps the image named in its own `appsettings.json`.
+- Use the Fish Speech v3.0.0-beta images by default: `server-cuda-v3.0.0-beta`, and `server-cpu-v3.0.0-beta` for the CPU (new setting `oao:DefaultCpuImageTag`). An existing install keeps the image named in its own `appsettings.json`; `docs/LINUX-SETUP.md` shows how to change it.
+- The setup guides cover installs without a graphics card. The Linux guide also covers running the service as your own account, data on a separate drive, and the shared folders.
+- The browser icon now comes in ten sizes, up to 256x256.
 
 ### Fixed
 - On Linux, the model container can use the data folders although it runs under an account of its own: `Checkpoints`, `References` and `Output` are opened to their group, and a new container gets that group. A folder whose mode may not be changed gives a warning in the log.

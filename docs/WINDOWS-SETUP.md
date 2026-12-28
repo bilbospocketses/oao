@@ -4,7 +4,9 @@ This guide covers installing and running Open Audio Orchestrator on Windows. For
 
 ## Prerequisites
 
-You need: an NVIDIA GPU with CUDA drivers, Docker Desktop, .NET 10 SDK, and Git with Git LFS.
+You need: Docker Desktop, .NET 10 SDK, and Git with Git LFS. To run models on an NVIDIA graphics card, you also need its driver.
+
+**Without an NVIDIA graphics card,** models can run on the CPU, which is much slower. Skip step 1 and the `nvidia-smi` check in step 2. Then check **Run on CPU (no graphics card)** in step 3 of the setup wizard, and again on the Deploy page for each model.
 
 ### 1. NVIDIA Drivers
 
@@ -21,7 +23,7 @@ docker --version
 docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi
 ```
 
-The second command should show your GPU. If it fails, open Docker Desktop Settings > Docker Engine, and ensure the NVIDIA runtime is configured. You may also need to install the [NVIDIA Container Toolkit for WSL2](https://docs.nvidia.com/cuda/wsl-user-guide/index.html).
+The second command should show your GPU. The Fish Speech GPU image asks for CUDA 12.9 or newer; the first lines of the output name the CUDA version your driver supports. If it fails, open Docker Desktop Settings > Docker Engine, and ensure the NVIDIA runtime is configured. You may also need to install the [NVIDIA Container Toolkit for WSL2](https://docs.nvidia.com/cuda/wsl-user-guide/index.html).
 
 ### 3. .NET 10 SDK
 
@@ -58,7 +60,7 @@ The 7-step setup wizard guides you through:
 
 1. **Data Storage** — choose the root directory and the database filename; the `Checkpoints`, `References` and `Output` folders are created under the root
 2. **Model Download** — download the Fish Audio s2-pro model (~11 GB) from HuggingFace, or skip to download later
-3. **Docker Image** — download the Fish Speech Docker image (~5 GB)
+3. **Docker Image** — download the Fish Speech Docker image (~6 GB, about 19 GB on disk), or check **Run on CPU (no graphics card)** for the CPU image (about 3 GB on disk)
 4. **Server Configuration** — database encryption key, container port range, optional domain + automatic HTTPS via Let's Encrypt
 5. **Admin Account** — create your administrator username, display name, and password
 6. **TOTP Setup** — scan QR code with your authenticator app
