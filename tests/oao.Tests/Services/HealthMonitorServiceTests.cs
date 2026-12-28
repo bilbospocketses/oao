@@ -304,6 +304,38 @@ public class HealthMonitorServiceTests
     }
 
     [Fact]
+    public async Task CheckHealth_AnOlderErrorModel_DoesNotHideTheRunningOne()
+    {
+        var context = CreateInMemoryContext();
+        context.ModelProfiles.Add(new ModelProfile
+        {
+            Name = "failed", CheckpointPath = @"D:\path1",
+            ImageTag = "fishaudio/fish-speech:server-cuda",
+            HostPort = 9001, ContainerId = "container-old", Status = ModelStatus.Error
+        });
+        await context.SaveChangesAsync();
+        context.ModelProfiles.Add(new ModelProfile
+        {
+            Name = "running", CheckpointPath = @"D:\path2",
+            ImageTag = "fishaudio/fish-speech:server-cuda",
+            HostPort = 9002, ContainerId = "container-new", Status = ModelStatus.Running
+        });
+        await context.SaveChangesAsync();
+        var mockTts = new Mock<ITtsClientService>();
+        mockTts.Setup(t => t.GetHealthAsync(It.IsAny<string>())).ReturnsAsync(true);
+        var (hubMock, gpuState) = CreateHubMocks();
+        var service = new HealthMonitorService(
+            CreateScopeFactory(context, mockTts.Object), new Mock<IDockerClient>().Object, CreateConfig(),
+            NullLogger<HealthMonitorService>.Instance, hubMock.Object, gpuState, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance));
+
+        await service.CheckHealthAsync();
+
+        mockTts.Verify(t => t.GetHealthAsync("http://localhost:9002"), Times.Once);
+        mockTts.VerifyNoOtherCalls();
+        Assert.Equal(ModelStatus.Error, (await context.ModelProfiles.SingleAsync(m => m.Name == "failed")).Status);
+    }
+
+    [Fact]
     public async Task CheckHealth_WhileLoading_DoesNotCountFailures()
     {
         var (service, _, statusAsync) = await CreateUnansweringModelAsync(startedMinutesAgo: 1, containerRunning: true);

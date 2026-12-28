@@ -1,3 +1,4 @@
+using System.Net;
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using oao.Web.Data;
@@ -236,6 +237,136 @@ public class DockerOrchestratorServiceTests
         Assert.Equal(ModelStatus.Stopped, running.Status);
         Assert.Equal(ModelStatus.Running, newModel.Status);
         Assert.Equal("abc123def456", newModel.ContainerId);
+    }
+
+    [Fact]
+    public async Task SwapModelAsync_StopsErrorAndRunningModels_BeforeTheNewContainerStarts()
+    {
+        using var context = CreateInMemoryContext();
+        var failed = SwapModel("failed", ModelStatus.Error, "aaaaaaaaaaaa");
+        var running = SwapModel("running", ModelStatus.Running, "bbbbbbbbbbbb");
+        var next = SwapModel("next", ModelStatus.Created, null);
+        context.ModelProfiles.AddRange(failed, running, next);
+        await context.SaveChangesAsync();
+        var docker = CreateMockDockerClient();
+        var calls = new List<string>();
+        var containers = Mock.Get(docker.Object.Containers);
+        containers.Setup(c => c.StopContainerAsync(
+                It.IsAny<string>(), It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
+            .Callback((string id, ContainerStopParameters _, CancellationToken _) => calls.Add($"stop {id}"))
+            .ReturnsAsync(true);
+        containers.Setup(c => c.StartContainerAsync(
+                It.IsAny<string>(), It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()))
+            .Callback((string id, ContainerStartParameters _, CancellationToken _) => calls.Add($"start {id}"))
+            .ReturnsAsync(true);
+
+        await CreateSwapService(context, docker).SwapModelAsync(next);
+
+        Assert.Equal(["stop aaaaaaaaaaaa", "stop bbbbbbbbbbbb", "start abc123def456"], calls);
+        Assert.Equal(ModelStatus.Stopped, failed.Status);
+        Assert.Equal(ModelStatus.Stopped, running.Status);
+        Assert.Equal(ModelStatus.Running, next.Status);
+    }
+
+    [Fact]
+    public async Task SwapModelAsync_GoesOn_WhenTheErrorModelsContainerIsGone()
+    {
+        using var context = CreateInMemoryContext();
+        var failed = SwapModel("failed", ModelStatus.Error, "aaaaaaaaaaaa");
+        var next = SwapModel("next", ModelStatus.Created, null);
+        context.ModelProfiles.AddRange(failed, next);
+        await context.SaveChangesAsync();
+        var docker = CreateMockDockerClient();
+        SetStopError(docker, new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container"));
+
+        await CreateSwapService(context, docker).SwapModelAsync(next);
+
+        docker.Verify(d => d.Containers.StopContainerAsync(
+            "aaaaaaaaaaaa", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(ModelStatus.Stopped, failed.Status);
+        Assert.Null(failed.ContainerId);
+        Assert.Equal(ModelStatus.Running, next.Status);
+    }
+
+    [Fact]
+    public async Task SwapModelAsync_AnotherDockerError_StopsTheSwap()
+    {
+        using var context = CreateInMemoryContext();
+        var failed = SwapModel("failed", ModelStatus.Error, "aaaaaaaaaaaa");
+        var next = SwapModel("next", ModelStatus.Created, null);
+        context.ModelProfiles.AddRange(failed, next);
+        await context.SaveChangesAsync();
+        var docker = CreateMockDockerClient();
+        SetStopError(docker, new DockerApiException(HttpStatusCode.InternalServerError, "cannot stop container"));
+
+        await Assert.ThrowsAsync<DockerApiException>(
+            () => CreateSwapService(context, docker).SwapModelAsync(next));
+
+        Assert.Equal(ModelStatus.Error, failed.Status);
+        Assert.Equal(ModelStatus.Created, next.Status);
+        docker.Verify(d => d.Containers.CreateContainerAsync(
+            It.IsAny<CreateContainerParameters>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not-hex!")]
+    public async Task SwapModelAsync_AnErrorModelWithoutAUsableContainer_DoesNotBlock(string? containerId)
+    {
+        using var context = CreateInMemoryContext();
+        var next = SwapModel("next", ModelStatus.Created, null);
+        context.ModelProfiles.AddRange(SwapModel("failed", ModelStatus.Error, containerId), next);
+        await context.SaveChangesAsync();
+        var docker = CreateMockDockerClient();
+
+        await CreateSwapService(context, docker).SwapModelAsync(next);
+
+        Assert.Equal(ModelStatus.Running, next.Status);
+        docker.Verify(d => d.Containers.StopContainerAsync(
+            It.IsAny<string>(), It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SwapModelAsync_StopsAModelThatChangedInAnotherSession()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        using var context = new AppDbContext(options);
+        var failed = SwapModel("failed", ModelStatus.Stopped, "aaaaaaaaaaaa");
+        var next = SwapModel("next", ModelStatus.Created, null);
+        context.ModelProfiles.AddRange(failed, next);
+        await context.SaveChangesAsync();
+        using (var otherSession = new AppDbContext(options))
+        {
+            (await otherSession.ModelProfiles.SingleAsync(m => m.Name == "failed")).Status = ModelStatus.Error;
+            await otherSession.SaveChangesAsync();
+        }
+
+        await CreateSwapService(context, CreateMockDockerClient()).SwapModelAsync(next);
+
+        using var saved = new AppDbContext(options);
+        Assert.Equal(ModelStatus.Stopped, (await saved.ModelProfiles.SingleAsync(m => m.Name == "failed")).Status);
+    }
+
+    private static ModelProfile SwapModel(string name, ModelStatus status, string? containerId) => new()
+    {
+        Name = name, CheckpointPath = $"/checkpoints/{name}",
+        ImageTag = "fishaudio/fish-speech:server-cuda",
+        HostPort = 9001, ContainerId = containerId, Status = status
+    };
+
+    private static void SetStopError(Mock<IDockerClient> docker, Exception error) =>
+        Mock.Get(docker.Object.Containers).Setup(c => c.StopContainerAsync(
+                It.IsAny<string>(), It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(error);
+
+    private static DockerOrchestratorService CreateSwapService(AppDbContext context, Mock<IDockerClient> docker)
+    {
+        var config = new Mock<IContainerConfigService>();
+        config.Setup(c => c.BuildCreateParams(It.IsAny<ModelProfile>()))
+            .Returns(new CreateContainerParameters { Image = "test" });
+        return new DockerOrchestratorService(docker.Object, config.Object, context, new Mock<ProxyConfigProvider>().Object, new Mock<IDockerNetworkService>().Object, CreateHubMock().Object, new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance), TestAuthenticationStateProvider.Admin, NullLogger<DockerOrchestratorService>.Instance);
     }
 
     [Fact]

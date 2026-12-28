@@ -146,6 +146,11 @@ public class DockerOrchestratorService : IDockerOrchestratorService
             tracked.ContainerId,
             new ContainerStopParameters { WaitBeforeKillSeconds = 30 });
 
+        await MarkStoppedAsync(tracked);
+    }
+
+    private async Task MarkStoppedAsync(ModelProfile tracked)
+    {
         tracked.Status = ModelStatus.Stopped;
         await _context.SaveChangesAsync();
 
@@ -195,12 +200,27 @@ public class DockerOrchestratorService : IDockerOrchestratorService
 
         await ThrowIfJobProcessingAsync();
 
-        var running = await _context.ModelProfiles
-            .FirstOrDefaultAsync(m => m.Status == ModelStatus.Running);
+        // The container of a model in Error may still be running and hold the graphics card's memory.
+        var others = await _context.ModelProfiles
+            .Where(m => m.Id != newModel.Id
+                && (m.Status == ModelStatus.Running || m.Status == ModelStatus.Error))
+            .OrderBy(m => m.Id)
+            .ToListAsync();
 
-        if (running is not null && running.Id != newModel.Id)
+        foreach (var other in others)
         {
-            await StopModelAsync(running);
+            // This session may hold older values, and saving a status that looks unchanged writes nothing.
+            await _context.Entry(other).ReloadAsync();
+            try
+            {
+                await StopModelAsync(other);
+            }
+            catch (DockerContainerNotFoundException)
+            {
+                _logger.LogWarning("The container of {ModelName} is gone; treating the model as stopped", other.Name);
+                other.ContainerId = null;
+                await MarkStoppedAsync(other);
+            }
         }
 
         await CreateAndStartModelAsync(newModel);

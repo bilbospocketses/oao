@@ -20,6 +20,7 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 ### Fixed
 - On Linux, the model container can use the data folders although it runs under an account of its own: `Checkpoints`, `References` and `Output` are opened to their group, and a new container gets that group. A folder whose mode may not be changed gives a warning in the log.
 - A model has 10 minutes to load before failed health checks count, so a slow start is no longer shown as an error. A container that exits is still marked `Error`.
+- A model in `Error` no longer takes the health checks and speech jobs of the model that is running, and starting another model now stops it, so it does not keep the graphics card's memory.
 - Without an NVIDIA graphics card, the dashboard and the menu say that none was found instead of `loading...`.
 
 ## [0.7.0] - 2026-12-27

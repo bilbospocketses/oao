@@ -124,9 +124,12 @@ public class TtsJobProcessor : BackgroundService
         await db.SaveChangesAsync(CancellationToken.None);
         _eventBus.RaiseTtsJobStatus(new TtsJobStatusEvent(job.Id, "Processing", null));
 
-        // Find the running model
+        // Find the running model, or one in Error when none is running
         var model = await db.ModelProfiles
-            .FirstOrDefaultAsync(m => m.Status == ModelStatus.Running || m.Status == ModelStatus.Error, stoppingToken);
+            .Where(m => m.Status == ModelStatus.Running || m.Status == ModelStatus.Error)
+            .OrderByDescending(m => m.Status == ModelStatus.Running)
+            .ThenBy(m => m.Id)
+            .FirstOrDefaultAsync(stoppingToken);
 
         if (model?.ContainerId is null)
         {

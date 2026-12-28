@@ -100,8 +100,12 @@ public class HealthMonitorService : BackgroundService
         var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var ttsClient = scope.ServiceProvider.GetRequiredService<ITtsClientService>();
 
+        // A model in Error is checked only when none is running; that is how it recovers.
         var running = await context.ModelProfiles
-            .FirstOrDefaultAsync(m => m.Status == ModelStatus.Running || m.Status == ModelStatus.Error);
+            .Where(m => m.Status == ModelStatus.Running || m.Status == ModelStatus.Error)
+            .OrderByDescending(m => m.Status == ModelStatus.Running)
+            .ThenBy(m => m.Id)
+            .FirstOrDefaultAsync();
 
         if (running is null || running.ContainerId is null)
         {

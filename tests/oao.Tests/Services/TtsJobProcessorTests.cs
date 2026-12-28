@@ -1,4 +1,5 @@
 using Docker.DotNet;
+using Docker.DotNet.Models;
 using oao.Web.Data;
 using oao.Web.Data.Entities;
 using oao.Web.Hubs;
@@ -61,14 +62,14 @@ public class TtsJobProcessorTests : IDisposable
         return mockFactory.Object;
     }
 
-    private TtsJobProcessor CreateProcessor(AppDbContext context, OrchestratorEventBus? eventBus = null)
+    private TtsJobProcessor CreateProcessor(
+        AppDbContext context, OrchestratorEventBus? eventBus = null, IDockerClient? docker = null)
     {
         var scopeFactory = CreateScopeFactory(context);
         eventBus ??= new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance);
-        var mockDocker = new Mock<IDockerClient>();
         return new TtsJobProcessor(
             scopeFactory,
-            mockDocker.Object,
+            docker ?? new Mock<IDockerClient>().Object,
             eventBus,
             NullLogger<TtsJobProcessor>.Instance,
             CreateConfig(),
@@ -403,6 +404,44 @@ public class TtsJobProcessorTests : IDisposable
         // Should have raised Processing then Failed events
         Assert.Contains(receivedEvents, e => e.Status == "Processing" && e.JobId == job.Id);
         Assert.Contains(receivedEvents, e => e.Status == "Failed" && e.JobId == job.Id);
+    }
+
+    [Fact]
+    public async Task ProcessNextJob_AnOlderErrorModel_DoesNotTakeTheRunningModelsJob()
+    {
+        var context = CreateInMemoryContext();
+        var errorModel = CreateRunningModel("aaaaaaaaaaaa");
+        errorModel.Name = "failed";
+        errorModel.Status = ModelStatus.Error;
+        context.ModelProfiles.Add(errorModel);
+        await context.SaveChangesAsync();
+        var model = CreateRunningModel("bbbbbbbbbbbb");
+        context.ModelProfiles.Add(model);
+        await context.SaveChangesAsync();
+        var job = CreateJob(model.Id);
+        context.TtsJobs.Add(job);
+        await context.SaveChangesAsync();
+
+        // The exec is refused, so the job ends right after the call this test is about.
+        var exec = new Mock<IExecOperations>();
+        exec.Setup(e => e.ExecCreateContainerAsync(
+                It.IsAny<string>(), It.IsAny<ContainerExecCreateParameters>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("exec refused by the test"));
+        var docker = new Mock<IDockerClient>();
+        docker.Setup(d => d.Exec).Returns(exec.Object);
+        var eventBus = new OrchestratorEventBus(NullLogger<OrchestratorEventBus>.Instance);
+        var failed = NewSignal();
+        eventBus.OnTtsJobStatus += evt =>
+        {
+            if (evt.Status == "Failed" && evt.JobId == job.Id) failed.TrySetResult();
+        };
+
+        await RunUntilAsync(CreateProcessor(context, eventBus, docker.Object), failed.Task, $"job {job.Id} to end");
+
+        exec.Verify(e => e.ExecCreateContainerAsync(
+            "bbbbbbbbbbbb", It.IsAny<ContainerExecCreateParameters>(), It.IsAny<CancellationToken>()), Times.Once);
+        exec.VerifyNoOtherCalls();
+        Assert.Equal("exec refused by the test", (await context.TtsJobs.SingleAsync(j => j.Id == job.Id)).ErrorMessage);
     }
 
     [Fact]
