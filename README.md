@@ -62,6 +62,7 @@ Navigate to `http://localhost:5206` and complete the 7-step setup wizard. After 
 
 - The app runs the **s2-pro** model with the Fish Speech v3.0.0-beta Docker images: `server-cuda-v3.0.0-beta` on an NVIDIA GPU (~6 GB download, about 19 GB on disk), and `server-cpu-v3.0.0-beta` on the CPU (about 3 GB on disk)
 - To run a model without a graphics card, check **Run on CPU (no graphics card)** on the Deploy page. This is much slower than a graphics card. The FP16 and VRAM settings do not apply to such a model
+- On the CPU, one second of speech took about 10 seconds to generate, measured on Linux with an AMD Ryzen 9 7950X (16 cores): 31 seconds for a 3.3-second sentence, 149 seconds for a 14.4-second paragraph. Loading the model took about 2 minutes, and it used about 20 GB of RAM
 - Deploy downloads the Docker image first when it is missing
 - On the GPU, the model uses ~22 GB VRAM. A 24 GB+ GPU is recommended for production use
 - On Windows, a smaller card spills to system RAM, resulting in slower generation (~9s/token). On Linux it does not: on an RTX 3060 with 12 GB, the model stopped at startup with an out-of-memory error. Run the model on the CPU there
