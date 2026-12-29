@@ -18,6 +18,7 @@ public partial class SetupDownloadService
     private readonly object _lock = new();
     private readonly SemaphoreSlim _ensureImageGate = new(1, 1);
     private static readonly TimeSpan DockerPullPollInterval = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan LastLinesWait = TimeSpan.FromSeconds(10);
 
     public bool IsModelDownloading => _modelDownloadProcess is not null;
     public virtual bool IsDockerPulling => _dockerPulling;
@@ -27,8 +28,8 @@ public partial class SetupDownloadService
     public virtual string? DockerPullError { get; private set; }
     public bool HasActiveDownloads => IsModelDownloading || IsDockerPulling;
 
-    // Docker image tags: [registry/]name[:tag] — alphanumeric, dots, hyphens, underscores, slashes, colons
-    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._/:-]*$")]
+    // Docker images: [registry/]name[:tag][@digest] — alphanumeric, dots, hyphens, underscores, slashes, colons, @
+    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$")]
     private static partial Regex ValidImageTagRegex();
 
     // Characters that could enable shell injection when interpolated into process arguments
@@ -106,7 +107,9 @@ public partial class SetupDownloadService
         try
         {
             ValidateImageTag(imageTag);
-            var (exitCode, output) = await RunCommandAsync("docker", "images", "-q", imageTag);
+            // Finds the same image as a new container would, by tag, digest or ID
+            var (exitCode, output) = await RunCommandAsync(
+                "docker", "image", "inspect", "--format", "{{.Id}}", imageTag);
             return exitCode == 0 && !string.IsNullOrWhiteSpace(output);
         }
         catch
@@ -339,7 +342,7 @@ public partial class SetupDownloadService
 
     // --- Internals ---
 
-    private Process StartBackgroundProcess(
+    internal virtual Process StartBackgroundProcess(
         string fileName, string[] args,
         List<string> outputBuffer,
         Action? onOutput,
@@ -360,22 +363,31 @@ public partial class SetupDownloadService
 
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
 
+        // Null data marks the end of a stream.
+        var outputRead = new TaskCompletionSource();
+        var errorRead = new TaskCompletionSource();
+
         process.OutputDataReceived += (_, e) =>
         {
-            if (e.Data is null) return;
+            if (e.Data is null) { outputRead.TrySetResult(); return; }
             lock (_lock) { outputBuffer.Add(e.Data); }
             onOutput?.Invoke();
         };
 
         process.ErrorDataReceived += (_, e) =>
         {
-            if (e.Data is null) return;
+            if (e.Data is null) { errorRead.TrySetResult(); return; }
             lock (_lock) { outputBuffer.Add(e.Data); }
             onOutput?.Invoke();
         };
 
         process.Exited += (_, _) =>
         {
+            // The last lines can still be on their way, and they hold the reason of a failure. The program has
+            // ended and its exit code decides the result, so this wait only collects them. It has a limit,
+            // because a helper of git or docker may outlive the program and keep its output open.
+            Task.WaitAll([outputRead.Task, errorRead.Task], LastLinesWait);
+
             var exitCode = process.ExitCode;
             process.Dispose();
             onExit?.Invoke(exitCode);
@@ -389,7 +401,7 @@ public partial class SetupDownloadService
         return process;
     }
 
-    private static async Task<(int exitCode, string output)> RunCommandAsync(string fileName, params string[] args)
+    internal virtual async Task<(int exitCode, string output)> RunCommandAsync(string fileName, params string[] args)
     {
         var psi = new ProcessStartInfo
         {

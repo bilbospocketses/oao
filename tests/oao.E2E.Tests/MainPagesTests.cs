@@ -106,7 +106,8 @@ public sealed class MainPagesTests(Browser browser) : InstalledAppTest(browser)
 
         await job.GetByRole(AriaRole.Button, new() { Name = "Cancel" }).ClickAsync();
 
-        await Expect(job).ToBeHiddenAsync();
+        await Expect(Page.GetByText("Canceled by user")).ToBeVisibleAsync();
+        await Expect(job).ToContainTextAsync("Failed");
         Assert.False(Host.Docker.IsSpeaking);
         await Page.ReloadAsync();
         await Expect(Page.Live("table")).ToContainTextAsync("Canceled by user");

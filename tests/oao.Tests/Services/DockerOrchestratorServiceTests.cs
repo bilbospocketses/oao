@@ -440,6 +440,187 @@ public class DockerOrchestratorServiceTests
         Assert.Equal(ModelStatus.Stopped, (await saved.ModelProfiles.SingleAsync(m => m.Name == "failed")).Status);
     }
 
+    [Fact]
+    public async Task CreateAndStart_AfterAnErrorSavedByAnotherSession_SavesRunning()
+    {
+        var options = CreateOptions();
+        using var context = new AppDbContext(options);
+        var model = await AddModelAsync(context, ModelStatus.Running, "aaaaaaaaaaaa");
+        await ChangeInAnotherSessionAsync(options, m => m.Status = ModelStatus.Error);
+
+        await CreateSwapService(context, CreateMockDockerClient()).CreateAndStartModelAsync(model);
+
+        Assert.Equal(ModelStatus.Running, (await SavedModelAsync(options))!.Status);
+    }
+
+    [Fact]
+    public async Task Stop_OfAModelStartedInAnotherSession_SavesStopped()
+    {
+        var options = CreateOptions();
+        using var context = new AppDbContext(options);
+        var model = await AddModelAsync(context, ModelStatus.Stopped, "aaaaaaaaaaaa");
+        await ChangeInAnotherSessionAsync(options, m => m.Status = ModelStatus.Running);
+
+        await CreateSwapService(context, CreateMockDockerClient()).StopModelAsync(model);
+
+        Assert.Equal(ModelStatus.Stopped, (await SavedModelAsync(options))!.Status);
+    }
+
+    [Fact]
+    public async Task Remove_OfAModelStartedInAnotherSession_RemovesItsContainer()
+    {
+        var options = CreateOptions();
+        using var context = new AppDbContext(options);
+        var model = await AddModelAsync(context, ModelStatus.Created, null);
+        await ChangeInAnotherSessionAsync(options, m =>
+        {
+            m.Status = ModelStatus.Running;
+            m.ContainerId = "bbbbbbbbbbbb";
+        });
+        var docker = CreateMockDockerClient();
+
+        await CreateSwapService(context, docker).RemoveModelAsync(model);
+
+        docker.Verify(d => d.Containers.RemoveContainerAsync(
+            "bbbbbbbbbbbb", It.IsAny<ContainerRemoveParameters>(), It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Null(await SavedModelAsync(options));
+    }
+
+    [Fact]
+    public async Task Remove_OfARunningModelWhoseContainerIsGone_KeepsWhatTheStopFound()
+    {
+        var options = CreateOptions();
+        using var context = new AppDbContext(options);
+        var model = await AddModelAsync(context, ModelStatus.Stopped, "aaaaaaaaaaaa");
+        await ChangeInAnotherSessionAsync(options, m => m.Status = ModelStatus.Running);
+        var docker = CreateMockDockerClient();
+        SetStopError(docker, new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container"));
+
+        await CreateSwapService(context, docker).RemoveModelAsync(model);
+
+        docker.Verify(d => d.Containers.StopContainerAsync(
+            "aaaaaaaaaaaa", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()), Times.Once);
+        docker.Verify(d => d.Containers.RemoveContainerAsync(
+            It.IsAny<string>(), It.IsAny<ContainerRemoveParameters>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Null(await SavedModelAsync(options));
+    }
+
+    [Theory]
+    [InlineData("start")]
+    [InlineData("stop")]
+    [InlineData("remove")]
+    [InlineData("swap")]
+    public async Task AModelRemovedInAnotherSession_IsNotFound(string action)
+    {
+        var options = CreateOptions();
+        using var context = new AppDbContext(options);
+        var model = await AddModelAsync(context, ModelStatus.Running, "aaaaaaaaaaaa");
+        using (var otherSession = new AppDbContext(options))
+        {
+            otherSession.ModelProfiles.Remove(await otherSession.ModelProfiles.SingleAsync());
+            await otherSession.SaveChangesAsync();
+        }
+        var docker = CreateMockDockerClient();
+        var service = CreateSwapService(context, docker);
+
+        await (action switch
+        {
+            "start" => service.CreateAndStartModelAsync(model),
+            "stop" => service.StopModelAsync(model),
+            "remove" => service.RemoveModelAsync(model),
+            _ => service.SwapModelAsync(model)
+        });
+
+        Assert.Empty(Mock.Get(docker.Object.Containers).Invocations);
+        Assert.Null(await SavedModelAsync(options));
+    }
+
+    [Fact]
+    public async Task AFailedStart_SavesTheContainer_AndRemoveDeletesIt()
+    {
+        var options = CreateOptions();
+        var docker = CreateMockDockerClient();
+        SetStartError(docker, new DockerApiException(HttpStatusCode.InternalServerError, "no such device"));
+        ModelProfile model;
+        using (var context = new AppDbContext(options))
+        {
+            model = await AddModelAsync(context, ModelStatus.Created, null);
+            await Assert.ThrowsAsync<DockerApiException>(
+                () => CreateSwapService(context, docker).CreateAndStartModelAsync(model));
+        }
+
+        var saved = await SavedModelAsync(options);
+        Assert.Equal("abc123def456", saved!.ContainerId);
+        Assert.Equal(ModelStatus.Created, saved.Status);
+
+        using (var nextSession = new AppDbContext(options))
+            await CreateSwapService(nextSession, docker).RemoveModelAsync(model);
+
+        docker.Verify(d => d.Containers.RemoveContainerAsync(
+            "abc123def456", It.IsAny<ContainerRemoveParameters>(), It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Null(await SavedModelAsync(options));
+    }
+
+    [Fact]
+    public async Task AFailedStart_IsTriedAgainWithTheSameContainer()
+    {
+        var options = CreateOptions();
+        var docker = CreateMockDockerClient();
+        var containers = Mock.Get(docker.Object.Containers);
+        containers.Setup(c => c.InspectContainerAsync("abc123def456", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContainerInspectResponse { State = new ContainerState { Status = "created" } });
+        SetStartError(docker, new DockerApiException(HttpStatusCode.InternalServerError, "no such device"));
+        ModelProfile model;
+        using (var context = new AppDbContext(options))
+        {
+            model = await AddModelAsync(context, ModelStatus.Created, null);
+            await Assert.ThrowsAsync<DockerApiException>(
+                () => CreateSwapService(context, docker).CreateAndStartModelAsync(model));
+        }
+        containers.Setup(c => c.StartContainerAsync(
+                "abc123def456", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        using (var nextSession = new AppDbContext(options))
+            await CreateSwapService(nextSession, docker).CreateAndStartModelAsync(model);
+
+        containers.Verify(c => c.StartContainerAsync(
+            "abc123def456", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+        containers.Verify(c => c.CreateContainerAsync(
+            It.IsAny<CreateContainerParameters>(), It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(ModelStatus.Running, (await SavedModelAsync(options))!.Status);
+    }
+
+    private static DbContextOptions<AppDbContext> CreateOptions() =>
+        new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+
+    private static async Task<ModelProfile> AddModelAsync(AppDbContext context, ModelStatus status, string? containerId)
+    {
+        var model = SwapModel("model", status, containerId);
+        context.ModelProfiles.Add(model);
+        await context.SaveChangesAsync();
+        return model;
+    }
+
+    private static async Task ChangeInAnotherSessionAsync(
+        DbContextOptions<AppDbContext> options, Action<ModelProfile> change)
+    {
+        using var context = new AppDbContext(options);
+        change(await context.ModelProfiles.SingleAsync());
+        await context.SaveChangesAsync();
+    }
+
+    private static async Task<ModelProfile?> SavedModelAsync(DbContextOptions<AppDbContext> options)
+    {
+        using var context = new AppDbContext(options);
+        return await context.ModelProfiles.SingleOrDefaultAsync();
+    }
+
+    private static void SetStartError(Mock<IDockerClient> docker, Exception error) =>
+        Mock.Get(docker.Object.Containers).Setup(c => c.StartContainerAsync(
+                It.IsAny<string>(), It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(error);
+
     private static ModelProfile SwapModel(string name, ModelStatus status, string? containerId) => new()
     {
         Name = name, CheckpointPath = $"/checkpoints/{name}",

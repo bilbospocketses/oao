@@ -53,12 +53,26 @@ public class DockerOrchestratorService : IDockerOrchestratorService
         _eventBus.RaiseContainerStatus(statusEvents);
     }
 
+    /// <summary>
+    /// The model as the database holds it now, tracked by this session. Null when it was removed meanwhile.
+    /// This session may hold older values, and saving a status that looks unchanged writes nothing.
+    /// The reload drops what is not saved yet, so a caller saves its changes before it calls Stop.
+    /// </summary>
+    private async Task<ModelProfile?> FindSavedAsync(int id)
+    {
+        var tracked = await _context.ModelProfiles.FindAsync(id);
+        if (tracked is null) return null;
+
+        var entry = _context.Entry(tracked);
+        await entry.ReloadAsync();
+        return entry.State == EntityState.Detached ? null : tracked;
+    }
+
     public async Task CreateAndStartModelAsync(ModelProfile profile)
     {
         await ThrowIfNotAdminAsync();
 
-        // Load fresh from our tracked context to avoid detached entity issues
-        var tracked = await _context.ModelProfiles.FindAsync(profile.Id);
+        var tracked = await FindSavedAsync(profile.Id);
         if (tracked is null) return;
 
         // If we already have a container ID, try to start the existing container
@@ -100,6 +114,8 @@ public class DockerOrchestratorService : IDockerOrchestratorService
         var createParams = _configService.BuildCreateParams(tracked);
         var response = await _docker.Containers.CreateContainerAsync(createParams);
         tracked.ContainerId = response.ID;
+        // Saved before the start: if that fails, Docker keeps the container and its name.
+        await _context.SaveChangesAsync();
 
         await _docker.Containers.StartContainerAsync(
             response.ID, new ContainerStartParameters());
@@ -128,8 +144,7 @@ public class DockerOrchestratorService : IDockerOrchestratorService
     {
         await ThrowIfNotAdminAsync();
 
-        // Load fresh from our tracked context to avoid detached entity issues
-        var tracked = await _context.ModelProfiles.FindAsync(profile.Id);
+        var tracked = await FindSavedAsync(profile.Id);
         if (tracked is null || tracked.ContainerId is null) return;
 
         if (!ContainerIdValidator.IsValid(tracked.ContainerId))
@@ -171,8 +186,7 @@ public class DockerOrchestratorService : IDockerOrchestratorService
     {
         await ThrowIfNotAdminAsync();
 
-        // Load fresh from our tracked context to avoid detached entity issues
-        var tracked = await _context.ModelProfiles.FindAsync(profile.Id);
+        var tracked = await FindSavedAsync(profile.Id);
         if (tracked is null) return;
 
         if (tracked.ContainerId is not null)
@@ -230,8 +244,6 @@ public class DockerOrchestratorService : IDockerOrchestratorService
 
         foreach (var other in others)
         {
-            // This session may hold older values, and saving a status that looks unchanged writes nothing.
-            await _context.Entry(other).ReloadAsync();
             await StopModelAsync(other);
         }
 

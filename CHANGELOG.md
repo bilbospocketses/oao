@@ -11,7 +11,7 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 ### Added
 - A model can run without a graphics card: its container then asks for no GPU and gets no GPU settings. Existing models stay on the GPU.
 - "Run on CPU (no graphics card)" on the Deploy page and in setup step 3, off by default. It switches to the CPU image, unless you typed a tag of your own, and hides the FP16 and VRAM settings. The dashboard shows `CPU` for such a model.
-- Deploy downloads the Docker image first when it is missing and shows the progress. If the download fails or Docker is not running, the page shows the error and creates no model.
+- Deploy downloads the Docker image first when it is missing and shows the progress. If the download fails or Docker is not running, the page shows the error and creates no model. An image can be named by its tag, digest or ID; a name without a tag means `latest`, as in Docker.
 - Browser tests run setup, sign-in, deploy, voices, speech, settings, the theme and a dropped connection in headless Chromium, with stand-ins for Docker and Fish Speech.
 
 ### Changed
@@ -30,6 +30,9 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 - A finished speech job is saved before the pages hear of it. The history could miss the new entry until a reload, and the dashboard could keep its buttons disabled.
 - A speech job can be canceled while it runs; the TTS page offered Cancel only for jobs that were still waiting. The job then stays listed as `Canceled by user`, also when it was about to end, and a job that finished first keeps its audio and its history entry.
 - A double click on Deploy no longer deploys the model twice. When a model in `Error` cannot be stopped, starting another one no longer stops the running model first.
+- Start, Stop and Remove use the model's current state, also when another browser session or a health check changed it. Before, a model could be shown as `Error` while it loaded again, or as `Running` after it was stopped.
+- When Docker creates a model's container but cannot start it, the app remembers the container. Start tries the same one again, and Remove deletes it. Before, the model's name stayed blocked in Docker.
+- When a download fails, its last lines are always shown. The reason could be missing from them.
 
 ## [0.7.0] - 2026-12-27
 

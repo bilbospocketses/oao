@@ -209,14 +209,10 @@ else
                 // shows "Processing" even if its event hasn't arrived yet
                 await RefreshJobStatusesAsync();
             }
-            else if (evt.Status == "Failed")
+            else
             {
-                job.Status = TtsJobStatus.Failed;
-                job.ErrorMessage = evt.ErrorMessage;
-            }
-            else if (evt.Status == "Processing")
-            {
-                job.Status = TtsJobStatus.Processing;
+                // The saved status, because this event may arrive after a newer one or after a cancel.
+                await RefreshJobStatusesAsync();
             }
 
             StateHasChanged();
@@ -313,7 +309,13 @@ else
             db.TtsJobs.Remove(fresh);
             await db.SaveChangesAsync();
         }
-        _jobs.Remove(job);
+
+        // A deleted job goes, and so does one that finished first, which is in the history now.
+        // Any other job stays with its saved status, whether or not the page has heard of that yet.
+        if (await db.TtsJobs.AnyAsync(j => j.Id == job.Id))
+            await RefreshJobStatusesAsync();
+        else
+            _jobs.Remove(job);
     }
 
     private async Task RetryJob(TtsJob job)
