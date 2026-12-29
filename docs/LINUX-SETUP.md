@@ -99,9 +99,11 @@ git lfs install
 
 > **Note:** Alpine uses musl libc and OpenRC (not systemd). .NET 10 has official Alpine support. NVIDIA driver installation on Alpine is more involved — refer to [NVIDIA's documentation](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for your setup.
 
+A new Alpine system has no `sudo`. As root, install it with `apk add sudo` and allow your account to use it.
+
 ```bash
-# Docker
-sudo apk add docker
+# Docker, and shadow for the usermod and useradd commands in this guide
+sudo apk add docker shadow
 sudo rc-update add docker default
 sudo service docker start
 
@@ -239,6 +241,13 @@ Then enter the folder as the root directory in step 1 of the setup wizard. Keep 
 sudo systemctl daemon-reload
 sudo systemctl enable --now oao
 sudo journalctl -u oao -f   # watch logs
+```
+
+On Fedora Server, the firewall blocks port 5206, so other computers cannot open the app. If your system runs `firewalld`, open the port:
+
+```bash
+sudo firewall-cmd --permanent --add-port=5206/tcp
+sudo firewall-cmd --reload
 ```
 
 Navigate to `http://your-server:5206` and complete the setup wizard.
