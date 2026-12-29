@@ -17,6 +17,7 @@ namespace oao.Tests.Services;
 /// in SQLCipher 4 format, backward compatibility with legacy SQLCipher 4 databases,
 /// plain-database operation without a key, clear key-failure messages, and single-provider enforcement.
 /// </summary>
+[Collection(SqlitePoolCollection.Name)]
 public sealed class DatabaseEncryptionTests : IDisposable
 {
     private const string LegacyFixtureRelativePath = "TestData/sqlcipher4-legacy-fixture.db";
@@ -892,4 +893,14 @@ public sealed class DatabaseEncryptionTests : IDisposable
 
         return new SqliteProviderAudit(bundles, providers, nativeLibs, unexpectedPackages, unexpectedNative);
     }
+}
+
+/// <summary>
+/// Tests that expect a pooled connection to keep its file open. They run with no other class beside them,
+/// because <see cref="SqliteConnection.ClearAllPools"/>, which other classes call, empties every pool of the process.
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class SqlitePoolCollection
+{
+    public const string Name = "SQLite connection pools";
 }
