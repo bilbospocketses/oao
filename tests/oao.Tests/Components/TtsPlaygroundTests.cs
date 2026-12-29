@@ -111,6 +111,21 @@ public sealed class TtsPlaygroundTests
     }
 
     [Fact]
+    public async Task RetryingAJobThatAnotherTabDismissed_TakesItOffTheList()
+    {
+        await using var context = await CreateContextAsync(TtsJobStatus.Failed);
+        var first = context.Render<TtsPlayground>();
+        var second = context.Render<TtsPlayground>();
+        Button(first, "Dismiss").Click();
+        Assert.Empty(Jobs(context));
+
+        Button(second, "Retry").Click();
+
+        second.WaitForAssertion(() => Assert.Empty(second.FindAll("tbody tr")), timeout: HangTimeout);
+        Assert.Empty(Jobs(context));
+    }
+
+    [Fact]
     public async Task DismissingAJobWhoseModelWasRemoved_TakesItOffTheList()
     {
         // SQLite, because the database itself deletes the jobs of a removed model.

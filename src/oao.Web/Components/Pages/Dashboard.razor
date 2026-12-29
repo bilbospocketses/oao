@@ -144,6 +144,8 @@ else
     private List<string> _logLines = new();
     private string? _subscribedContainerId;
     private readonly string _subscriberId = Guid.NewGuid().ToString();
+    private int _lastRead;
+    private bool _disposed;
 
     private ConfirmDialog _confirmDialog = null!;
     private string _confirmTitle = "";
@@ -154,59 +156,41 @@ else
     protected override async Task OnInitializedAsync()
     {
         await LoadModels();
+        if (_disposed) return;
+
         await using (var db = await DbFactory.CreateDbContextAsync())
         {
             _isJobProcessing = await db.TtsJobs.AnyAsync(j => j.Status == TtsJobStatus.Processing);
         }
+        if (_disposed) return;
+
         GpuState.OnChange += OnGpuChange;
 
         EventBus.OnContainerStatus += OnContainerStatusRaw;
         EventBus.OnLogLine += OnLogLineRaw;
         EventBus.OnTtsJobStatus += OnTtsJobStatusRaw;
-
-        if (_activeModel?.ContainerId is not null)
-        {
-            _subscribedContainerId = _activeModel.ContainerId;
-            LogService.SubscribeCallback(_subscribedContainerId, _subscriberId, OnLogLineRaw);
-        }
     }
 
+    // Reads the models again, because the event names neither their containers nor what this page does not list
     private void OnContainerStatusRaw(List<ContainerStatusEvent> events)
     {
-        _ = InvokeAsync(() => OnContainerStatus(events));
+        _ = InvokeAsync(LoadModels);
     }
 
-    private void OnContainerStatus(List<ContainerStatusEvent> events)
+    private void FollowLogOfActiveModel()
     {
-        foreach (var evt in events)
+        if (_activeModel?.ContainerId == _subscribedContainerId) return;
+
+        if (_subscribedContainerId is not null)
         {
-            var model = _models.FirstOrDefault(m => m.Id == evt.ModelId);
-            if (model is not null)
-            {
-                if (Enum.TryParse<ModelStatus>(evt.Status, out var status))
-                    model.Status = status;
-                model.LastStartedAt = evt.LastStartedAt;
-            }
+            LogService.UnsubscribeCallback(_subscribedContainerId, _subscriberId);
+            _logLines.Clear();
         }
-
-        var newActive = _models.FirstOrDefault(m => m.Status == ModelStatus.Running);
-
-        if (newActive?.ContainerId != _subscribedContainerId)
+        _subscribedContainerId = _activeModel?.ContainerId;
+        if (_subscribedContainerId is not null)
         {
-            if (_subscribedContainerId is not null)
-            {
-                LogService.UnsubscribeCallback(_subscribedContainerId, _subscriberId);
-                _logLines.Clear();
-            }
-            _subscribedContainerId = newActive?.ContainerId;
-            if (_subscribedContainerId is not null)
-            {
-                LogService.SubscribeCallback(_subscribedContainerId, _subscriberId, OnLogLineRaw);
-            }
+            LogService.SubscribeCallback(_subscribedContainerId, _subscriberId, OnLogLineRaw);
         }
-
-        _activeModel = newActive;
-        StateHasChanged();
     }
 
     private void OnLogLineRaw(LogLineEvent logLine)
@@ -236,12 +220,23 @@ else
 
     private async Task LoadModels()
     {
+        if (_disposed) return;
+
+        var read = ++_lastRead;
         await using var db = await DbFactory.CreateDbContextAsync();
-        _models = await db.ModelProfiles
+        var models = await db.ModelProfiles
             .OrderByDescending(m => m.Status == ModelStatus.Running)
             .ThenBy(m => m.Name)
             .ToListAsync();
+        // A read that began later knows more, and a closed page must not follow a log
+        if (_disposed || read != _lastRead) return;
+
+        // Rows on the page stay where they are, and new ones go to the end
+        var shown = _models.Select(m => m.Id).ToList();
+        _models = models.OrderBy(m => shown.Contains(m.Id) ? shown.IndexOf(m.Id) : shown.Count).ToList();
         _activeModel = _models.FirstOrDefault(m => m.Status == ModelStatus.Running);
+        FollowLogOfActiveModel();
+        StateHasChanged();
     }
 
     private void RequestStart(ModelProfile model)
@@ -311,6 +306,7 @@ else
 
     public ValueTask DisposeAsync()
     {
+        _disposed = true;
         GpuState.OnChange -= OnGpuChange;
         EventBus.OnContainerStatus -= OnContainerStatusRaw;
         EventBus.OnLogLine -= OnLogLineRaw;

@@ -322,7 +322,7 @@ else
     {
         await using var db = await DbFactory.CreateDbContextAsync();
         var entity = await db.TtsJobs.FindAsync(job.Id);
-        if (entity is null) return;
+        if (entity is null) { _jobs.Remove(job); return; }
 
         entity.Status = TtsJobStatus.Queued;
         entity.ErrorMessage = null;
