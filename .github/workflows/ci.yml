@@ -12,11 +12,11 @@
 # Dependabot (`.github/dependabot.yml`, `package-ecosystem: github-actions`)
 # PRs SHA bumps as upstream actions tag new versions.
 #
-# Runs on windows-latest only — matches CM's pattern, matches oao's
-# Windows-first deploy story. TODO 1 (Linux validation on real
-# hardware/VM) covers the cross-platform validation work; CI-side Linux
-# coverage can be added as a follow-up Phase B.x once that work
-# establishes which tests are Linux-safe.
+# Runs on Windows and on Linux. Each job builds the solution and runs every
+# test once: the unit tests, then the browser tests in headless Chromium. The
+# checks of the repo's text (spelling, Docker image declarations) run once, in
+# the `windows` job. `build-and-test` is the check the ruleset requires; it
+# passes only when both jobs succeeded.
 
 name: CI
 
@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,9 +43,9 @@ jobs:
       # scans the lines this branch adds and its commit messages, and fails on a
       # British spelling. It runs first because it is the cheapest gate here.
       #
-      # Steps inside build-and-test rather than a job of their own: master's ruleset
-      # requires a check named exactly `build-and-test`, so a separate job would
-      # not be required and could rot unnoticed.
+      # Steps inside this job rather than a job of their own: master's ruleset
+      # requires only `build-and-test`, which needs this job, so a separate job
+      # would not be required and could rot unnoticed.
       #
       # Exceptions are not kept in this repo. A verbatim quote takes the inline
       # `spelling: allow` marker; an identifier used on many lines goes in the
@@ -107,12 +107,65 @@ jobs:
       - name: Build
         run: dotnet build oao.sln -c Release --no-restore
 
-      - name: Test
-        run: dotnet test oao.sln -c Release --no-build --logger "trx;LogFileName=test-results.trx"
+      - name: Unit tests
+        run: dotnet test tests/oao.Tests/oao.Tests.csproj -c Release --no-build --logger "trx;LogFileName=test-results.trx"
+
+      - name: Install Chromium
+        shell: pwsh
+        run: tests/oao.E2E.Tests/bin/Release/net10.0/playwright.ps1 install --only-shell chromium
+
+      - name: Browser tests
+        run: dotnet test tests/oao.E2E.Tests/oao.E2E.Tests.csproj -c Release --no-build --logger "trx;LogFileName=test-results.trx"
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-results
+          name: test-results-windows
           path: '**/test-results.trx'
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.x
+
+      - name: Restore
+        run: dotnet restore oao.sln
+
+      - name: Build
+        run: dotnet build oao.sln -c Release --no-restore
+
+      - name: Unit tests
+        run: dotnet test tests/oao.Tests/oao.Tests.csproj -c Release --no-build --logger "trx;LogFileName=test-results.trx"
+
+      - name: Install Chromium and the system libraries it needs
+        shell: pwsh
+        run: tests/oao.E2E.Tests/bin/Release/net10.0/playwright.ps1 install --with-deps --only-shell chromium
+
+      - name: Browser tests
+        run: dotnet test tests/oao.E2E.Tests/oao.E2E.Tests.csproj -c Release --no-build --logger "trx;LogFileName=test-results.trx"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-linux
+          path: '**/test-results.trx'
+
+  build-and-test:
+    needs: [windows, linux]
+    # Without this the job is skipped when one of them fails, and a skipped check counts as passed.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require success on Windows and Linux
+        run: |
+          echo "windows: ${WINDOWS}, linux: ${LINUX}"
+          [ "${WINDOWS}" = success ] && [ "${LINUX}" = success ]
+        env:
+          WINDOWS: ${{ needs.windows.result }}
+          LINUX: ${{ needs.linux.result }}

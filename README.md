@@ -37,7 +37,7 @@ Open Audio Orchestrator runs locally on Windows or Linux and manages [Fish Speec
 
 ## Prerequisites
 
-- NVIDIA GPU with CUDA drivers
+- NVIDIA GPU with a driver that supports CUDA 12.9 or newer. Without one, models can run on the CPU, which is much slower
 - Docker (Desktop on Windows, CE on Linux)
 - .NET 10 SDK
 - Git with Git LFS
@@ -54,12 +54,19 @@ cd oao
 dotnet run --project src/oao.Web -c Release
 ```
 
+On Linux, first give your account the folder `/var/lib/oao`, as the [Linux guide](docs/LINUX-SETUP.md#build-and-run) shows.
+
 Navigate to `http://localhost:5206` and complete the 7-step setup wizard. After setup, restart the app and log in with your admin credentials. See the platform setup guides above for detailed instructions.
 
 ## Model Notes
 
-- The **s2-pro** model requires the `server-cuda-v2.0.0-beta` Docker image (the latest `server-cuda` tag has a [torchaudio compatibility issue](https://github.com/fishaudio/fish-speech/issues/1118))
-- The model uses ~22 GB VRAM — on a card with less than 24 GB it spills to system RAM, resulting in slower generation (~9s/token). A 24 GB+ GPU is recommended for production use
+- The app runs the **s2-pro** model with the Fish Speech v3.0.0-beta Docker images: `server-cuda-v3.0.0-beta` on an NVIDIA GPU (~6 GB download, about 19 GB on disk), and `server-cpu-v3.0.0-beta` on the CPU (about 3 GB on disk)
+- To run a model without a graphics card, check **Run on CPU (no graphics card)** on the Deploy page. This is much slower than a graphics card. The FP16 and VRAM settings do not apply to such a model
+- On the CPU, one second of speech took about 10 seconds to generate, measured on Linux with an AMD Ryzen 9 7950X (16 cores): 31 seconds for a 3.3-second sentence, 149 seconds for a 14.4-second paragraph. Loading the model took about 2 minutes, and it used about 20 GB of RAM
+- After you cancel a running speech job, the model still finishes the canceled text before it starts the next job. In one test on the CPU, this took about 70 seconds
+- Deploy downloads the Docker image first when it is missing
+- On the GPU, the model uses ~22 GB VRAM. A 24 GB+ GPU is recommended for production use
+- On Windows, a smaller card spills to system RAM, resulting in slower generation (~9s/token). On Linux it does not: on an RTX 3060 with 12 GB, the model stopped at startup with an out-of-memory error. Run the model on the CPU there
 - FP16 (`--half`) is enabled by default and recommended for cards with 20 GB VRAM or less
 - For voice cloning reference audio guidelines, see the [Fish Audio Voice Cloning Guide](https://fish.audio/blog/voice-cloning-guide/)
 
@@ -75,7 +82,8 @@ Most settings are configured automatically by the setup wizard. The app auto-det
 | `oao:DpKeysPath` | Folder of the Data Protection keys (default: `.dp-keys` beside the app); without these keys `oao:DatabaseKey` cannot be read |
 | `oao:PortRange:Start` | Start of container port range (default: `9001`) |
 | `oao:PortRange:End` | End of container port range (default: `9099`) |
-| `oao:DefaultImageTag` | Default Fish Speech Docker image |
+| `oao:DefaultImageTag` | Docker image the Deploy page offers for a model on the GPU (default: `fishaudio/fish-speech:server-cuda-v3.0.0-beta`). An existing install keeps the image in its own settings file until you change it |
+| `oao:DefaultCpuImageTag` | Docker image the Deploy page offers for a model on the CPU (default: `fishaudio/fish-speech:server-cpu-v3.0.0-beta`) |
 | `oao:DockerNetworkName` | Docker bridge network name (default: `oao-network`) |
 | `oao:HealthCheckIntervalSeconds` | Health check frequency in seconds (default: `30`) |
 | `oao:Domain` | FQDN for Let's Encrypt (blank = localhost); setting it accepts Let's Encrypt's terms of service |
@@ -117,7 +125,6 @@ dotnet ef migrations add <MigrationName>
 ## To Do
 
 - [ ] Create a containerized Docker version of the Blazor app (publish prebuilt image to Docker Hub)
-  - [ ] Remove YARP reverse proxy from containerized app; provide general guidance on using a separate reverse proxy running externally in another Docker container
 - [ ] Windows installer (Velopack) — one-click install with automatic self-update against GitHub Releases, so non-developers can run OAO without cloning and building
 - [ ] Let's Encrypt certificate status indicator on Admin Settings — surface issued / pending / failed state and expiry, with actionable guidance when provisioning fails
 - [ ] Nonce/hash-based Content-Security-Policy — replace the Blazor Server `script-src 'unsafe-inline'` requirement (audit finding SEC-03) with a stricter nonce- or hash-based CSP

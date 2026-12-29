@@ -12,21 +12,24 @@ public partial class SetupDownloadService
 {
     private readonly ILogger<SetupDownloadService> _logger;
     private Process? _modelDownloadProcess;
-    private Process? _dockerPullProcess;
+    private volatile bool _dockerPulling;
     private readonly List<string> _modelDownloadOutput = new();
     private readonly List<string> _dockerPullOutput = new();
     private readonly object _lock = new();
+    private readonly SemaphoreSlim _ensureImageGate = new(1, 1);
+    private static readonly TimeSpan DockerPullPollInterval = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan LastLinesWait = TimeSpan.FromSeconds(10);
 
     public bool IsModelDownloading => _modelDownloadProcess is not null;
-    public bool IsDockerPulling => _dockerPullProcess is not null;
+    public virtual bool IsDockerPulling => _dockerPulling;
     public bool ModelDownloadCompleted { get; private set; }
-    public bool DockerPullCompleted { get; private set; }
+    public virtual bool DockerPullCompleted { get; private set; }
     public string? ModelDownloadError { get; private set; }
-    public string? DockerPullError { get; private set; }
+    public virtual string? DockerPullError { get; private set; }
     public bool HasActiveDownloads => IsModelDownloading || IsDockerPulling;
 
-    // Docker image tags: [registry/]name[:tag] — alphanumeric, dots, hyphens, underscores, slashes, colons
-    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._/:-]*$")]
+    // Docker images: [registry/]name[:tag][@digest] — alphanumeric, dots, hyphens, underscores, slashes, colons, @
+    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$")]
     private static partial Regex ValidImageTagRegex();
 
     // Characters that could enable shell injection when interpolated into process arguments
@@ -84,7 +87,7 @@ public partial class SetupDownloadService
         }
     }
 
-    public async Task<(bool available, string? error)> CheckDockerAsync()
+    public virtual async Task<(bool available, string? error)> CheckDockerAsync()
     {
         try
         {
@@ -99,12 +102,14 @@ public partial class SetupDownloadService
         }
     }
 
-    public async Task<bool> IsDockerImagePresentAsync(string imageTag)
+    public virtual async Task<bool> IsDockerImagePresentAsync(string imageTag)
     {
         try
         {
             ValidateImageTag(imageTag);
-            var (exitCode, output) = await RunCommandAsync("docker", "images", "-q", imageTag);
+            // Finds the same image as a new container would, by tag, digest or ID
+            var (exitCode, output) = await RunCommandAsync(
+                "docker", "image", "inspect", "--format", "{{.Id}}", imageTag);
             return exitCode == 0 && !string.IsNullOrWhiteSpace(output);
         }
         catch
@@ -113,7 +118,7 @@ public partial class SetupDownloadService
         }
     }
 
-    public bool IsModelPresent(string checkpointsDir)
+    public virtual bool IsModelPresent(string checkpointsDir)
     {
         var s2ProPath = Path.Combine(checkpointsDir, "s2-pro");
         return Directory.Exists(s2ProPath) && Directory.GetFiles(s2ProPath).Length > 0;
@@ -123,7 +128,7 @@ public partial class SetupDownloadService
     /// Validates local s2-pro model files against the HuggingFace repository.
     /// Returns a result indicating whether all files are present and the correct size.
     /// </summary>
-    public async Task<ModelValidationResult> ValidateModelAsync(string checkpointsDir)
+    public virtual async Task<ModelValidationResult> ValidateModelAsync(string checkpointsDir)
     {
         var s2ProPath = Path.Combine(checkpointsDir, "s2-pro");
 
@@ -241,7 +246,7 @@ public partial class SetupDownloadService
             workingDir: workingDir);
     }
 
-    public void StartDockerPull(string imageTag, Action? onOutput = null)
+    public virtual void StartDockerPull(string imageTag, Action? onOutput = null)
     {
         if (IsDockerPulling) return;
 
@@ -251,18 +256,78 @@ public partial class SetupDownloadService
         DockerPullError = null;
         lock (_lock) { _dockerPullOutput.Clear(); }
 
-        _dockerPullProcess = StartBackgroundProcess(
-            "docker", new[] { "pull", imageTag },
-            _dockerPullOutput,
-            onOutput,
-            exitCode =>
+        // Set before the start: a download that ends at once clears it from another thread.
+        _dockerPulling = true;
+        try
+        {
+            StartBackgroundProcess(
+                "docker", new[] { "pull", imageTag },
+                _dockerPullOutput,
+                onOutput,
+                exitCode =>
+                {
+                    if (exitCode == 0)
+                        DockerPullCompleted = true;
+                    else
+                        DockerPullError = "Docker image pull failed. Check the output for details.";
+                    _dockerPulling = false;
+                });
+        }
+        catch
+        {
+            _dockerPulling = false;
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Downloads the image unless it is present, waiting for a download that is already running.
+    /// Returns null when the image is present or was downloaded, otherwise the error to show.
+    /// </summary>
+    public virtual async Task<string?> EnsureDockerImageAsync(
+        string imageTag, Action? onOutput, CancellationToken ct)
+    {
+        var (available, dockerError) = await CheckDockerAsync();
+        if (!available)
+            return dockerError ?? PlatformDefaults.DockerNotRespondingHint;
+
+        // One caller at a time, so the result read at the end belongs to this caller's download.
+        while (!await _ensureImageGate.WaitAsync(DockerPullPollInterval, ct))
+            onOutput?.Invoke();
+        try
+        {
+            await WaitForDockerPullAsync(onOutput, ct);
+            if (await IsDockerImagePresentAsync(imageTag))
+                return null;
+
+            try
             {
-                if (exitCode == 0)
-                    DockerPullCompleted = true;
-                else
-                    DockerPullError = "Docker image pull failed. Check the output for details.";
-                _dockerPullProcess = null;
-            });
+                StartDockerPull(imageTag, onOutput);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not start the download of Docker image {ImageTag}", imageTag);
+                return ex.Message;
+            }
+
+            await WaitForDockerPullAsync(onOutput, ct);
+            return DockerPullCompleted
+                ? null
+                : DockerPullError ?? "Docker image pull failed. Check the output for details.";
+        }
+        finally
+        {
+            _ensureImageGate.Release();
+        }
+    }
+
+    private async Task WaitForDockerPullAsync(Action? onOutput, CancellationToken ct)
+    {
+        while (IsDockerPulling)
+        {
+            onOutput?.Invoke();
+            await Task.Delay(DockerPullPollInterval, ct);
+        }
     }
 
     public List<string> GetModelDownloadOutput()
@@ -270,14 +335,14 @@ public partial class SetupDownloadService
         lock (_lock) { return _modelDownloadOutput.ToList(); }
     }
 
-    public List<string> GetDockerPullOutput()
+    public virtual List<string> GetDockerPullOutput()
     {
         lock (_lock) { return _dockerPullOutput.ToList(); }
     }
 
     // --- Internals ---
 
-    private Process StartBackgroundProcess(
+    internal virtual Process StartBackgroundProcess(
         string fileName, string[] args,
         List<string> outputBuffer,
         Action? onOutput,
@@ -298,22 +363,31 @@ public partial class SetupDownloadService
 
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
 
+        // Null data marks the end of a stream.
+        var outputRead = new TaskCompletionSource();
+        var errorRead = new TaskCompletionSource();
+
         process.OutputDataReceived += (_, e) =>
         {
-            if (e.Data is null) return;
+            if (e.Data is null) { outputRead.TrySetResult(); return; }
             lock (_lock) { outputBuffer.Add(e.Data); }
             onOutput?.Invoke();
         };
 
         process.ErrorDataReceived += (_, e) =>
         {
-            if (e.Data is null) return;
+            if (e.Data is null) { errorRead.TrySetResult(); return; }
             lock (_lock) { outputBuffer.Add(e.Data); }
             onOutput?.Invoke();
         };
 
         process.Exited += (_, _) =>
         {
+            // The last lines can still be on their way, and they hold the reason of a failure. The program has
+            // ended and its exit code decides the result, so this wait only collects them. It has a limit,
+            // because a helper of git or docker may outlive the program and keep its output open.
+            Task.WaitAll([outputRead.Task, errorRead.Task], LastLinesWait);
+
             var exitCode = process.ExitCode;
             process.Dispose();
             onExit?.Invoke(exitCode);
@@ -327,7 +401,7 @@ public partial class SetupDownloadService
         return process;
     }
 
-    private static async Task<(int exitCode, string output)> RunCommandAsync(string fileName, params string[] args)
+    internal virtual async Task<(int exitCode, string output)> RunCommandAsync(string fileName, params string[] args)
     {
         var psi = new ProcessStartInfo
         {

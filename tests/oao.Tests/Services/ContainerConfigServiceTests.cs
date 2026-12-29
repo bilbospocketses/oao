@@ -3,6 +3,7 @@ using oao.Web.Data.Entities;
 using oao.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace oao.Tests.Services;
 
@@ -37,7 +38,7 @@ public class ContainerConfigServiceTests
     public void BuildCreateParams_SetsImageAndName()
     {
         using var context = CreateInMemoryContext();
-        var service = new ContainerConfigService(CreateConfig(), context);
+        var service = new ContainerConfigService(CreateConfig(), context, NullLogger<ContainerConfigService>.Instance);
         var profile = new ModelProfile
         {
             Name = "test-model",
@@ -56,7 +57,7 @@ public class ContainerConfigServiceTests
     public void BuildCreateParams_ConfiguresGpuDeviceRequest()
     {
         using var context = CreateInMemoryContext();
-        var service = new ContainerConfigService(CreateConfig(), context);
+        var service = new ContainerConfigService(CreateConfig(), context, NullLogger<ContainerConfigService>.Instance);
         var profile = new ModelProfile
         {
             Name = "gpu-test", CheckpointPath = @"D:\path",
@@ -74,7 +75,7 @@ public class ContainerConfigServiceTests
     public void BuildCreateParams_SetsPortBinding()
     {
         using var context = CreateInMemoryContext();
-        var service = new ContainerConfigService(CreateConfig(), context);
+        var service = new ContainerConfigService(CreateConfig(), context, NullLogger<ContainerConfigService>.Instance);
         var profile = new ModelProfile
         {
             Name = "port-test", CheckpointPath = @"D:\path",
@@ -92,7 +93,7 @@ public class ContainerConfigServiceTests
     {
         using var context = CreateInMemoryContext();
         const string root = @"D:\DockerData\OpenAudio";
-        var service = new ContainerConfigService(CreateConfig(dataRoot: root), context);
+        var service = new ContainerConfigService(CreateConfig(dataRoot: root), context, NullLogger<ContainerConfigService>.Instance);
         var profile = new ModelProfile
         {
             Name = "vol-test",
@@ -113,7 +114,7 @@ public class ContainerConfigServiceTests
     public void BuildCreateParams_SetsHalfFlagViaEnvVar()
     {
         using var context = CreateInMemoryContext();
-        var service = new ContainerConfigService(CreateConfig(), context);
+        var service = new ContainerConfigService(CreateConfig(), context, NullLogger<ContainerConfigService>.Instance);
         var profile = new ModelProfile
         {
             Name = "half-test", CheckpointPath = @"D:\path",
@@ -128,7 +129,7 @@ public class ContainerConfigServiceTests
     public void BuildCreateParams_OmitsHalfFlagWhenDisabled()
     {
         using var context = CreateInMemoryContext();
-        var service = new ContainerConfigService(CreateConfig(), context);
+        var service = new ContainerConfigService(CreateConfig(), context, NullLogger<ContainerConfigService>.Instance);
         var profile = new ModelProfile
         {
             Name = "no-half", CheckpointPath = @"D:\path",
@@ -143,7 +144,7 @@ public class ContainerConfigServiceTests
     public void BuildCreateParams_SetsCudaAllocConf()
     {
         using var context = CreateInMemoryContext();
-        var service = new ContainerConfigService(CreateConfig(), context);
+        var service = new ContainerConfigService(CreateConfig(), context, NullLogger<ContainerConfigService>.Instance);
         var profile = new ModelProfile
         {
             Name = "cuda-test", CheckpointPath = @"D:\path",
@@ -153,6 +154,71 @@ public class ContainerConfigServiceTests
         };
         var result = service.BuildCreateParams(profile);
         Assert.Contains(result.Env, e => e == "PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:512");
+    }
+
+    [Fact]
+    public void BuildCreateParams_OnCpu_AsksForNoGpuAndPassesNoGpuSettings()
+    {
+        using var context = CreateInMemoryContext();
+        var service = new ContainerConfigService(CreateConfig(), context, NullLogger<ContainerConfigService>.Instance);
+        var profile = new ModelProfile
+        {
+            Name = "cpu-test", CheckpointPath = @"D:\path",
+            ImageTag = "fishaudio/fish-speech:server-cpu", HostPort = 9001,
+            UseCpu = true, EnableHalf = true, CudaAllocConf = "max_split_size_mb:512",
+            Status = ModelStatus.Created
+        };
+        var result = service.BuildCreateParams(profile);
+        Assert.True(result.HostConfig.DeviceRequests is null or { Count: 0 });
+        Assert.DoesNotContain("--half", result.Cmd);
+        Assert.DoesNotContain(result.Env, e => e.StartsWith("PYTORCH_CUDA_ALLOC_CONF"));
+    }
+
+    [Fact]
+    public void BuildCreateParams_AddsTheFoldersGroup()
+    {
+        var root = Directory.CreateTempSubdirectory("oao-groups-");
+        try
+        {
+            using var context = CreateInMemoryContext();
+            var service = new ContainerConfigService(CreateConfig(dataRoot: root.FullName), context, NullLogger<ContainerConfigService>.Instance);
+            service.PrepareSharedFolders();
+            string[] folders = ["Checkpoints", "References", "Output"];
+            Assert.Equal(folders.Order(), root.GetDirectories().Select(d => d.Name).Order());
+
+            var result = service.BuildCreateParams(new ModelProfile
+            {
+                Name = "group-test", CheckpointPath = Path.Combine(root.FullName, "Checkpoints", "s2-pro"),
+                ImageTag = "fishaudio/fish-speech:server-cuda", HostPort = 9001,
+                Status = ModelStatus.Created
+            });
+
+            var groups = result.HostConfig.GroupAdd ?? [];
+            if (OperatingSystem.IsWindows())
+                Assert.Empty(groups);
+            else
+                Assert.Equal(SharedFolders.GroupId(root.FullName), Assert.Single(groups));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BuildCreateParams_WithoutTheFolders_AddsNoGroup()
+    {
+        using var context = CreateInMemoryContext();
+        var service = new ContainerConfigService(CreateConfig(), context, NullLogger<ContainerConfigService>.Instance);
+
+        var result = service.BuildCreateParams(new ModelProfile
+        {
+            Name = "no-group", CheckpointPath = @"D:\path",
+            ImageTag = "fishaudio/fish-speech:server-cuda", HostPort = 9001,
+            Status = ModelStatus.Created
+        });
+
+        Assert.Empty(result.HostConfig.GroupAdd ?? []);
     }
 
     [Fact]
@@ -166,7 +232,7 @@ public class ContainerConfigServiceTests
             Status = ModelStatus.Created
         });
         await context.SaveChangesAsync();
-        var service = new ContainerConfigService(CreateConfig(portStart: 9001, portEnd: 9099), context);
+        var service = new ContainerConfigService(CreateConfig(portStart: 9001, portEnd: 9099), context, NullLogger<ContainerConfigService>.Instance);
         var port = await service.AllocatePortAsync();
         Assert.Equal(9002, port);
     }
@@ -175,7 +241,7 @@ public class ContainerConfigServiceTests
     public void BuildCreateParams_AttachesToBridgeNetwork()
     {
         using var context = CreateInMemoryContext();
-        var service = new ContainerConfigService(CreateConfig(), context);
+        var service = new ContainerConfigService(CreateConfig(), context, NullLogger<ContainerConfigService>.Instance);
         var profile = new ModelProfile
         {
             Name = "net-test",
@@ -196,7 +262,7 @@ public class ContainerConfigServiceTests
     public async Task AllocatePortAsync_ReturnsStartWhenNoneUsed()
     {
         using var context = CreateInMemoryContext();
-        var service = new ContainerConfigService(CreateConfig(portStart: 9001, portEnd: 9099), context);
+        var service = new ContainerConfigService(CreateConfig(portStart: 9001, portEnd: 9099), context, NullLogger<ContainerConfigService>.Instance);
         var port = await service.AllocatePortAsync();
         Assert.Equal(9001, port);
     }
@@ -205,7 +271,7 @@ public class ContainerConfigServiceTests
     public void BuildCreateParams_SetsContainerLogLimit()
     {
         using var context = CreateInMemoryContext();
-        var service = new ContainerConfigService(CreateConfig(), context);
+        var service = new ContainerConfigService(CreateConfig(), context, NullLogger<ContainerConfigService>.Instance);
         var profile = new ModelProfile
         {
             Name = "log-limit-test",

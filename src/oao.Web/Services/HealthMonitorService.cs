@@ -13,6 +13,9 @@ namespace oao.Web.Services;
 
 public class HealthMonitorService : BackgroundService
 {
+    /// <summary>How long a model may take to load before failed checks count. The Fish Speech image allows the same.</summary>
+    internal static readonly TimeSpan LoadingAllowance = TimeSpan.FromMinutes(10);
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IDockerClient _docker;
     private readonly int _intervalSeconds;
@@ -85,6 +88,10 @@ public class HealthMonitorService : BackgroundService
             await _hub.Clients.All.SendAsync("ReceiveGpuMetrics", gpuMetrics);
             _eventBus.RaiseGpuMetrics(gpuMetrics);
         }
+        else
+        {
+            _gpuState.MarkNotFound();
+        }
     }
 
     public async Task CheckHealthAsync()
@@ -93,8 +100,12 @@ public class HealthMonitorService : BackgroundService
         var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var ttsClient = scope.ServiceProvider.GetRequiredService<ITtsClientService>();
 
+        // A model in Error is checked only when none is running; that is how it recovers.
         var running = await context.ModelProfiles
-            .FirstOrDefaultAsync(m => m.Status == ModelStatus.Running || m.Status == ModelStatus.Error);
+            .Where(m => m.Status == ModelStatus.Running || m.Status == ModelStatus.Error)
+            .OrderByDescending(m => m.Status == ModelStatus.Running)
+            .ThenBy(m => m.Id)
+            .FirstOrDefaultAsync();
 
         if (running is null || running.ContainerId is null)
         {
@@ -135,6 +146,11 @@ public class HealthMonitorService : BackgroundService
                 await context.SaveChangesAsync();
             }
         }
+        else if (await IsLoadingAsync(running))
+        {
+            Interlocked.Exchange(ref _consecutiveFailures, 0);
+            _logger.LogInformation("{ModelName} does not answer yet; it is still loading", running.Name);
+        }
         else
         {
             var failures = Interlocked.Increment(ref _consecutiveFailures);
@@ -155,5 +171,22 @@ public class HealthMonitorService : BackgroundService
             m.Id, m.Name, m.Status.ToString(), m.HostPort, m.LastStartedAt)).ToList();
         await _hub.Clients.All.SendAsync("ReceiveContainerStatus", statusEvents);
         _eventBus.RaiseContainerStatus(statusEvents);
+    }
+
+    // A container that has exited is not loading, however recently it was started.
+    private async Task<bool> IsLoadingAsync(ModelProfile model)
+    {
+        if (model.LastStartedAt is not { } startedAt || DateTimeOffset.UtcNow - startedAt >= LoadingAllowance)
+            return false;
+
+        try
+        {
+            var inspect = await _docker.Containers.InspectContainerAsync(model.ContainerId!);
+            return inspect.State.Running;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

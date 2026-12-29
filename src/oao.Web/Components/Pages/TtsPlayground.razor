@@ -112,7 +112,7 @@ else
                     <td><code>@job.Format</code></td>
                     <td><small>@job.CreatedAt.ToLocalTime().ToString("t")</small></td>
                     <td>
-                        @if (job.Status == TtsJobStatus.Queued)
+                        @if (job.Status is TtsJobStatus.Queued or TtsJobStatus.Processing)
                         {
                             <button class="btn btn-sm btn-outline-warning" @onclick="() => CancelJob(job)">Cancel</button>
                         }
@@ -209,14 +209,10 @@ else
                 // shows "Processing" even if its event hasn't arrived yet
                 await RefreshJobStatusesAsync();
             }
-            else if (evt.Status == "Failed")
+            else
             {
-                job.Status = TtsJobStatus.Failed;
-                job.ErrorMessage = evt.ErrorMessage;
-            }
-            else if (evt.Status == "Processing")
-            {
-                job.Status = TtsJobStatus.Processing;
+                // The saved status, because this event may arrive after a newer one or after a cancel.
+                await RefreshJobStatusesAsync();
             }
 
             StateHasChanged();
@@ -308,19 +304,25 @@ else
             // Job is actively running — delegate to processor which kills curl in the container
             await JobProcessor.CancelJobAsync(job.Id);
         }
-        else
+        else if (fresh.Status == TtsJobStatus.Queued)
         {
             db.TtsJobs.Remove(fresh);
             await db.SaveChangesAsync();
         }
-        _jobs.Remove(job);
+
+        // A deleted job goes, and so does one that finished first, which is in the history now.
+        // Any other job stays with its saved status, whether or not the page has heard of that yet.
+        if (await db.TtsJobs.AnyAsync(j => j.Id == job.Id))
+            await RefreshJobStatusesAsync();
+        else
+            _jobs.Remove(job);
     }
 
     private async Task RetryJob(TtsJob job)
     {
         await using var db = await DbFactory.CreateDbContextAsync();
         var entity = await db.TtsJobs.FindAsync(job.Id);
-        if (entity is null) return;
+        if (entity is null) { _jobs.Remove(job); return; }
 
         entity.Status = TtsJobStatus.Queued;
         entity.ErrorMessage = null;
@@ -336,8 +338,12 @@ else
     private async Task DismissJob(TtsJob job)
     {
         await using var db = await DbFactory.CreateDbContextAsync();
-        db.TtsJobs.Remove(job);
-        await db.SaveChangesAsync();
+        var fresh = await db.TtsJobs.FindAsync(job.Id);
+        if (fresh is not null)
+        {
+            db.TtsJobs.Remove(fresh);
+            await db.SaveChangesAsync();
+        }
         _jobs.Remove(job);
     }
 

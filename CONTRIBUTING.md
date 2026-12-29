@@ -45,8 +45,17 @@ For Linux setup steps (NVIDIA Container Toolkit, systemd unit), see
 
 ```bash
 dotnet build oao.sln                   # incremental build
-dotnet test oao.sln -c Release         # full test suite (xUnit, 210+ tests)
+dotnet test oao.sln -c Release         # full test suite: unit and browser tests
 dotnet run --project src/oao.Web -c Release  # dev server on :5206
+```
+
+The browser tests (`tests/oao.E2E.Tests`) use Playwright's own headless
+Chromium. Install it once after a build, and again when the `Microsoft.Playwright`
+version changes. It needs PowerShell 7; on Linux, `--with-deps` also installs
+the system libraries it needs (as root):
+
+```bash
+pwsh tests/oao.E2E.Tests/bin/Release/net10.0/playwright.ps1 install --only-shell --no-remove chromium
 ```
 
 Tests should be all green at all times on `master`. If you find a flake,
@@ -68,8 +77,8 @@ land via pull request:
    per GitHub's docs and `git config --global commit.gpgsign true`.
 3. **Push** your branch to `personal` / `origin`.
 4. **Open a pull request** against `master`.
-5. **Wait for CI** — the `build-and-test` job (windows-latest, dotnet 10.x)
-   plus the `CodeQL` and `Scorecard analysis` checks must
+5. **Wait for CI** — the `build-and-test` job (it passes when the `windows`
+   and `linux` jobs did) plus the `CodeQL` and `Scorecard analysis` checks must
    all go green before the PR is mergeable. Any new CodeQL alert
    introduced by the PR blocks merge until fixed or dismissed.
 6. **Merge** via `gh pr merge --squash --delete-branch <N>` or the GitHub

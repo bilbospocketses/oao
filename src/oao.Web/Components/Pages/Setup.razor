@@ -10,6 +10,7 @@
 @inject NavigationManager Nav
 @inject SetupDownloadService DownloadSvc
 @inject SetupSettingsService SettingsSvc
+@inject ILogger<Setup> Logger
 @layout EmptyLayout
 
 <PageTitle>Setup — Open Audio Orchestrator</PageTitle>
@@ -137,7 +138,13 @@
             {
                 @* --- Step 3: Docker Image --- *@
                 <h5>Download Docker Image</h5>
-                <p class="text-muted">Open Audio Orchestrator runs the TTS model inside a Docker container. The required image is approximately 5 GB.</p>
+                <p class="text-muted">Open Audio Orchestrator runs the TTS model inside a Docker container. The required image @(_useCpu ? "takes about 3 GB on disk." : "is a ~6 GB download and takes about 19 GB on disk.")</p>
+
+                <div class="mb-3 form-check">
+                    <input id="setup-use-cpu" type="checkbox" class="form-check-input" @bind="_useCpu" @bind:after="LookUpOtherImage" disabled="@DownloadSvc.IsDockerPulling" />
+                    <label for="setup-use-cpu" class="form-check-label">Run on CPU (no graphics card)</label>
+                    <small class="text-muted d-block">Much slower than a graphics card. Uses the CPU image.</small>
+                </div>
 
                 @if (_dockerImagePresent)
                 {
@@ -161,12 +168,12 @@
                     </div>
                     <button class="btn btn-primary w-100" @onclick="() => _step = 4">Next (download continues in background)</button>
                 }
-                else if (DownloadSvc.DockerPullCompleted)
+                else if (_pulledImageTag == _imageTag && DownloadSvc.DockerPullCompleted)
                 {
                     <div class="alert alert-success">Docker image downloaded successfully.</div>
                     <button class="btn btn-primary w-100" @onclick="() => _step = 4">Next</button>
                 }
-                else if (!string.IsNullOrEmpty(DownloadSvc.DockerPullError))
+                else if (_pulledImageTag == _imageTag && !string.IsNullOrEmpty(DownloadSvc.DockerPullError))
                 {
                     <div class="alert alert-danger">@DownloadSvc.DockerPullError</div>
                     <div class="bg-dark border border-secondary rounded p-2 mb-3" style="height: 150px; overflow-y: auto; font-family: monospace; font-size: 0.8em;">
@@ -179,7 +186,7 @@
                 }
                 else
                 {
-                    <button class="btn btn-success w-100" @onclick="StartDockerPull">Download Docker Image (~5 GB)</button>
+                    <button class="btn btn-success w-100" @onclick="StartDockerPull">Download Docker Image @(_useCpu ? "(about 3 GB on disk)" : "(~6 GB, about 19 GB on disk)")</button>
                 }
 
                 <div class="text-center mt-4">
@@ -362,7 +369,7 @@
                         <p><strong>Database:</strong> @Path.GetFullPath(_databasePath)</p>
                         <p><strong>Data directories:</strong> Configured</p>
                         <p><strong>Model:</strong> @(_modelSkipped ? "Skipped (download manually before deploying)" : "Downloaded")</p>
-                        <p><strong>Docker image:</strong> @(DownloadSvc.DockerPullCompleted || _dockerImagePresent ? "Available" : "Not downloaded")</p>
+                        <p><strong>Docker image:</strong> @(_dockerImagePresent || (_pulledImageTag == _imageTag && DownloadSvc.DockerPullCompleted) ? "Available" : "Not downloaded")</p>
                         <p><strong>Port range:</strong> @_portStart - @_portEnd</p>
                         @if (!string.IsNullOrWhiteSpace(_domain))
                         {
@@ -431,7 +438,9 @@
     private bool _dockerImagePresent;
     private List<string> _pullOutput = new();
     private Timer? _pullTimer;
-    private string _imageTag = PlatformDefaults.DefaultImageTag;
+    private bool _useCpu;
+    private string _imageTag => _useCpu ? PlatformDefaults.DefaultCpuImageTag : PlatformDefaults.DefaultImageTag;
+    private string? _pulledImageTag;
 
     // Step 4
     private int _portStart = 9001;
@@ -541,8 +550,9 @@
         {
             try
             {
-                if (!Directory.Exists(dir))
-                    Directory.CreateDirectory(dir);
+                SharedFolders.Prepare(dir, Logger);
+                // Prepare only logs a failure. If the folder is still missing, this throws the reason.
+                Directory.CreateDirectory(dir);
             }
             catch (Exception ex)
             {
@@ -621,13 +631,24 @@
         var (dockerOk, dockerError) = await DownloadSvc.CheckDockerAsync();
         if (!dockerOk) { _preCheckError = dockerError; StateHasChanged(); return; }
 
-        _dockerImagePresent = await DownloadSvc.IsDockerImagePresentAsync(_imageTag);
+        var imageTag = _imageTag;
+        var present = await DownloadSvc.IsDockerImagePresentAsync(imageTag);
+        // "Run on CPU" may have changed meanwhile, and then another lookup is running.
+        if (imageTag != _imageTag) return;
+        _dockerImagePresent = present;
         StateHasChanged();
+    }
+
+    private async Task LookUpOtherImage()
+    {
+        _dockerImagePresent = false;
+        await RunDockerPreChecks();
     }
 
     private void StartDockerPull()
     {
         _error = null;
+        _pulledImageTag = _imageTag;
         DownloadSvc.StartDockerPull(_imageTag, () => InvokeAsync(RefreshPullOutput));
         _pullTimer = new Timer(_ => InvokeAsync(RefreshPullOutput), null, 1000, 2000);
     }
@@ -640,7 +661,8 @@
         {
             _pullTimer?.Dispose();
             _pullTimer = null;
-            _dockerImagePresent = DownloadSvc.DockerPullCompleted;
+            if (_pulledImageTag == _imageTag)
+                _dockerImagePresent = DownloadSvc.DockerPullCompleted;
         }
         StateHasChanged();
     }

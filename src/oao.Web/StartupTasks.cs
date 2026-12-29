@@ -144,7 +144,9 @@ public static class StartupTasks
         var configuredPath = SqliteDatabaseConfig.TryExtractDatabasePath(connectionString);
         if (configuredPath is null) return;
 
-        var defaultPath = Path.GetFullPath(DefaultDbPath);
+        // The browser tests set this key, so that they never delete this machine's own database.
+        var defaultPath = Path.GetFullPath(PlatformDefaults.ConfigValueOrDefault(
+            app.Configuration["oao:DefaultDbPath"], DefaultDbPath));
 
         // Only clean up if the configured path is different from the default
         if (string.Equals(configuredPath, defaultPath, StringComparison.OrdinalIgnoreCase))

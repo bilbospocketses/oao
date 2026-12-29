@@ -2,9 +2,14 @@
   "schema": 1,
   "images": [
     {
-      "ref": "fishaudio/fish-speech:server-cuda-v2.0.0-beta",
+      "ref": "fishaudio/fish-speech:server-cuda-v3.0.0-beta",
       "kind": "pin",
       "purpose": "Default Fish Speech runtime image pulled by setup"
+    },
+    {
+      "ref": "fishaudio/fish-speech:server-cpu-v3.0.0-beta",
+      "kind": "pin",
+      "purpose": "Fish Speech runtime image for models that run on the CPU"
     }
   ],
   "ignore": []

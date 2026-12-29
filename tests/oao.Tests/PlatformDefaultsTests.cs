@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using oao.Web;
 
 namespace oao.Tests;
@@ -59,6 +60,31 @@ public class PlatformDefaultsTests
     {
         Assert.Equal(OperatingSystem.IsWindows(), PlatformDefaults.DockerInstallHint.Contains("Docker Desktop"));
         Assert.Equal(OperatingSystem.IsWindows(), PlatformDefaults.DockerNotRespondingHint.Contains("Docker Desktop"));
+    }
+
+    [Fact]
+    public void DefaultImages_AreTheV3Beta()
+    {
+        const string gpuImage = "fishaudio/fish-speech:server-cuda-v3.0.0-beta";
+        const string cpuImage = "fishaudio/fish-speech:server-cpu-v3.0.0-beta";
+        var settings = new ConfigurationBuilder()
+            .AddJsonFile(Path.Combine(FindRepoRoot(), "src", "oao.Web", "appsettings.json"))
+            .Build();
+
+        Assert.Equal(gpuImage, PlatformDefaults.DefaultImageTag);
+        Assert.Equal(cpuImage, PlatformDefaults.DefaultCpuImageTag);
+        Assert.Equal(gpuImage, settings["oao:DefaultImageTag"]);
+        Assert.Equal(cpuImage, settings["oao:DefaultCpuImageTag"]);
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "oao.sln")))
+            dir = dir.Parent;
+
+        return dir?.FullName
+            ?? throw new InvalidOperationException("Could not locate oao.sln above test output directory.");
     }
 
     [Fact]

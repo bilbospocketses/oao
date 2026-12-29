@@ -19,6 +19,9 @@ public class TtsJobProcessor : BackgroundService
     private static readonly TimeSpan JobTimeout = TimeSpan.FromHours(5);
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
 
+    // Held while a job is ended or canceled, so that neither can overwrite the other.
+    private readonly SemaphoreSlim _jobEndGate = new(1, 1);
+
     public TtsJobProcessor(
         IServiceScopeFactory scopeFactory,
         IDockerClient docker,
@@ -86,8 +89,7 @@ public class TtsJobProcessor : BackgroundService
             {
                 // File written during restart — promote to completed
                 _logger.LogInformation("Recovering completed job {JobId} — output file exists", job.Id);
-                PromoteToGenerationLog(db, job);
-                await db.SaveChangesAsync(CancellationToken.None);
+                await PromoteToGenerationLogAsync(db, job);
                 continue;
             }
 
@@ -101,11 +103,41 @@ public class TtsJobProcessor : BackgroundService
 
             // curl not running, file doesn't exist — re-queue
             _logger.LogInformation("Re-queuing interrupted job {JobId}", job.Id);
-            job.Status = TtsJobStatus.Queued;
-            job.StartedAt = null;
-            await db.SaveChangesAsync(CancellationToken.None);
+            await SaveUnlessCanceledAsync(db, job, () =>
+            {
+                job.Status = TtsJobStatus.Queued;
+                job.StartedAt = null;
+            });
         }
     }
+
+    /// <summary>
+    /// Changes a job that is being processed and saves it. Returns false, and changes nothing, when the
+    /// job was canceled or removed meanwhile.
+    /// </summary>
+    private async Task<bool> SaveUnlessCanceledAsync(AppDbContext db, TtsJob job, Action change)
+    {
+        await _jobEndGate.WaitAsync();
+        try
+        {
+            if (!await db.TtsJobs.AnyAsync(j => j.Id == job.Id && j.Status == TtsJobStatus.Processing))
+            {
+                _logger.LogInformation("Job {JobId} was canceled", job.Id);
+                return false;
+            }
+
+            change();
+            await db.SaveChangesAsync(CancellationToken.None);
+            return true;
+        }
+        finally
+        {
+            _jobEndGate.Release();
+        }
+    }
+
+    private async Task<bool> IsCanceledAsync(AppDbContext db, TtsJob job) =>
+        !await SaveUnlessCanceledAsync(db, job, () => { });
 
     private async Task ProcessNextJobAsync(CancellationToken stoppingToken)
     {
@@ -124,9 +156,12 @@ public class TtsJobProcessor : BackgroundService
         await db.SaveChangesAsync(CancellationToken.None);
         _eventBus.RaiseTtsJobStatus(new TtsJobStatusEvent(job.Id, "Processing", null));
 
-        // Find the running model
+        // Find the running model, or one in Error when none is running
         var model = await db.ModelProfiles
-            .FirstOrDefaultAsync(m => m.Status == ModelStatus.Running || m.Status == ModelStatus.Error, stoppingToken);
+            .Where(m => m.Status == ModelStatus.Running || m.Status == ModelStatus.Error)
+            .OrderByDescending(m => m.Status == ModelStatus.Running)
+            .ThenBy(m => m.Id)
+            .FirstOrDefaultAsync(stoppingToken);
 
         if (model?.ContainerId is null)
         {
@@ -215,9 +250,22 @@ public class TtsJobProcessor : BackgroundService
             }
 
             // Check if the exec has finished (via Docker SDK inspect)
-            if (execId is not null)
+            var execInspect = execId is null
+                ? null
+                : await _docker.Exec.InspectContainerExecAsync(execId, CancellationToken.None);
+
+            // Read after the exec's state: a cancel is saved before it ends the exec.
+            if (await IsCanceledAsync(db, job))
             {
-                var execInspect = await _docker.Exec.InspectContainerExecAsync(execId, CancellationToken.None);
+                // The cancel may have come before curl was started, and curl may have written its file since
+                if (containerId is not null)
+                    await KillCurlInContainerAsync(containerId);
+                try { File.Delete(filePath); } catch { }
+                return;
+            }
+
+            if (execInspect is not null)
+            {
                 if (!execInspect.Running)
                 {
                     if (File.Exists(filePath))
@@ -228,8 +276,7 @@ public class TtsJobProcessor : BackgroundService
                             _logger.LogInformation("Job {JobId} completed — output file found ({Size} bytes)", job.Id, fileSize);
                             await Task.Delay(1000, CancellationToken.None);
                             var duration = (long)(DateTimeOffset.UtcNow - startTime).TotalMilliseconds;
-                            PromoteToGenerationLog(db, job, duration);
-                            await db.SaveChangesAsync(CancellationToken.None);
+                            await PromoteToGenerationLogAsync(db, job, duration);
                             return;
                         }
                         else
@@ -259,23 +306,7 @@ public class TtsJobProcessor : BackgroundService
                 _logger.LogInformation("Job {JobId} completed — output file found during recovery", job.Id);
                 await Task.Delay(1000, CancellationToken.None);
                 var duration = (long)(DateTimeOffset.UtcNow - startTime).TotalMilliseconds;
-                PromoteToGenerationLog(db, job, duration);
-                await db.SaveChangesAsync(CancellationToken.None);
-                return;
-            }
-
-            // Check if job was cancelled via UI
-            var currentStatus = await db.TtsJobs
-                .Where(j => j.Id == job.Id)
-                .Select(j => j.Status)
-                .FirstOrDefaultAsync(CancellationToken.None);
-
-            if (currentStatus == TtsJobStatus.Failed || currentStatus == default)
-            {
-                _logger.LogInformation("Job {JobId} was cancelled", job.Id);
-                // Ensure curl is stopped even if CancelJobAsync hasn't killed it yet
-                if (containerId is not null)
-                    await KillCurlInContainerAsync(containerId);
+                await PromoteToGenerationLogAsync(db, job, duration);
                 return;
             }
 
@@ -313,29 +344,42 @@ public class TtsJobProcessor : BackgroundService
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-        var job = await db.TtsJobs
-            .Include(j => j.ModelProfile)
-            .FirstOrDefaultAsync(j => j.Id == jobId);
-
-        if (job is null) return;
-
-        // Kill curl inside the container via Docker SDK
-        if (job.ModelProfile?.ContainerId is not null)
+        TtsJob? job;
+        // Held until curl is stopped, so that the next job cannot start its own curl before that
+        await _jobEndGate.WaitAsync();
+        try
         {
-            await KillCurlInContainerAsync(job.ModelProfile.ContainerId);
+            job = await db.TtsJobs
+                .Include(j => j.ModelProfile)
+                .FirstOrDefaultAsync(j => j.Id == jobId);
+
+            // The job has finished or failed meanwhile, and keeps its result
+            if (job?.Status is not (TtsJobStatus.Queued or TtsJobStatus.Processing)) return;
+
+            // Saved first, so that the processor does not take the stopped curl for a failure
+            job.Status = TtsJobStatus.Failed;
+            job.ErrorMessage = "Canceled by user";
+            job.CompletedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(CancellationToken.None);
+
+            // Kill curl inside the container via Docker SDK
+            if (job.ModelProfile?.ContainerId is not null)
+            {
+                await KillCurlInContainerAsync(job.ModelProfile.ContainerId);
+            }
+
+            // Clean up partial output file
+            var filePath = Path.Combine(_outputPath, job.OutputFileName);
+            if (File.Exists(filePath))
+            {
+                try { File.Delete(filePath); } catch { }
+            }
+        }
+        finally
+        {
+            _jobEndGate.Release();
         }
 
-        // Clean up partial output file
-        var filePath = Path.Combine(_outputPath, job.OutputFileName);
-        if (File.Exists(filePath))
-        {
-            try { File.Delete(filePath); } catch { }
-        }
-
-        job.Status = TtsJobStatus.Failed;
-        job.ErrorMessage = "Cancelled by user";
-        job.CompletedAt = DateTimeOffset.UtcNow;
-        await db.SaveChangesAsync(CancellationToken.None);
         _eventBus.RaiseTtsJobStatus(new TtsJobStatusEvent(job.Id, "Failed", job.ErrorMessage));
     }
 
@@ -343,10 +387,14 @@ public class TtsJobProcessor : BackgroundService
     {
         try
         {
-            job.Status = TtsJobStatus.Failed;
-            job.ErrorMessage = error;
-            job.CompletedAt = DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync(CancellationToken.None);
+            var saved = await SaveUnlessCanceledAsync(db, job, () =>
+            {
+                job.Status = TtsJobStatus.Failed;
+                job.ErrorMessage = error;
+                job.CompletedAt = DateTimeOffset.UtcNow;
+            });
+            if (!saved) return;
+
             _eventBus.RaiseTtsJobStatus(new TtsJobStatusEvent(job.Id, "Failed", error));
         }
         catch (Exception ex)
@@ -355,7 +403,7 @@ public class TtsJobProcessor : BackgroundService
         }
     }
 
-    private void PromoteToGenerationLog(AppDbContext db, TtsJob job, long durationMs = 0)
+    private async Task PromoteToGenerationLogAsync(AppDbContext db, TtsJob job, long durationMs = 0)
     {
         var log = new GenerationLog
         {
@@ -369,8 +417,13 @@ public class TtsJobProcessor : BackgroundService
             CreatedAt = job.CreatedAt
         };
 
-        db.GenerationLogs.Add(log);
-        db.TtsJobs.Remove(job);
+        // Saved first, because the pages read the database as soon as they hear of it.
+        var saved = await SaveUnlessCanceledAsync(db, job, () =>
+        {
+            db.GenerationLogs.Add(log);
+            db.TtsJobs.Remove(job);
+        });
+        if (!saved) return;
 
         _eventBus.RaiseTtsJobStatus(new TtsJobStatusEvent(job.Id, "Completed", null));
 

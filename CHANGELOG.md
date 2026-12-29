@@ -8,8 +8,34 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 
 ## [Unreleased]
 
+### Added
+- A model can run without a graphics card: its container then asks for no GPU and gets no GPU settings. Existing models stay on the GPU.
+- "Run on CPU (no graphics card)" on the Deploy page and in setup step 3, off by default. It switches to the CPU image, unless you typed a tag of your own, and hides the FP16 and VRAM settings. The dashboard shows `CPU` for such a model.
+- Deploy downloads the Docker image first when it is missing and shows the progress. If the download fails or Docker is not running, the page shows the error and creates no model. An image can be named by its tag, digest or ID; a name without a tag means `latest`, as in Docker.
+- Browser tests run setup, sign-in, deploy, voices, speech, settings, the theme and a dropped connection in headless Chromium, with stand-ins for Docker and Fish Speech.
+
 ### Changed
+- CI builds and tests on Linux as well as on Windows. `build-and-test` is now the closing job, and passes only when both succeeded.
 - Declare the default Fish Speech Docker image and check its declaration in CI so it stays visible to the Docker image keep tools.
+- Use the Fish Speech v3.0.0-beta images by default: `server-cuda-v3.0.0-beta`, and `server-cpu-v3.0.0-beta` for the CPU (new setting `oao:DefaultCpuImageTag`). An existing install keeps the image named in its own `appsettings.json`; `docs/LINUX-SETUP.md` shows how to change it.
+- The setup guides cover installs without a graphics card. The Linux guide also covers running the service as your own account, data on a separate drive, the shared folders, opening the port in Fedora's firewall, and the packages Alpine needs for the guide's commands.
+- The browser icon now comes in ten sizes, up to 256x256.
+
+### Fixed
+- On Linux, the model container can use the data folders although it runs under an account of its own: `Checkpoints`, `References` and `Output` are opened to their group, and a new container gets that group. A folder whose mode may not be changed gives a warning in the log.
+- A model has 10 minutes to load before failed health checks count, so a slow start is no longer shown as an error. A container that exits is still marked `Error`.
+- A model in `Error` no longer takes the health checks and speech jobs of the model that is running, and starting another model now stops it, so it does not keep the graphics card's memory.
+- Stop and Remove no longer fail when the model's container was already deleted outside the app. The model then counts as stopped or removed.
+- Without an NVIDIA graphics card, the dashboard and the menu say that none was found instead of `loading...`.
+- A finished speech job is saved before the pages hear of it. The history could miss the new entry until a reload, and the dashboard could keep its buttons disabled.
+- A speech job can be canceled while it runs; the TTS page offered Cancel only for jobs that were still waiting. The job then stays listed as `Canceled by user`, also when it was about to end, and a job that finished first keeps its audio and its history entry.
+- A double click on Deploy no longer deploys the model twice. When a model in `Error` cannot be stopped, starting another one no longer stops the running model first.
+- Start, Stop and Remove use the model's current state, also when another browser session or a health check changed it. Before, a model could be shown as `Error` while it loaded again, or as `Running` after it was stopped.
+- Starting a model that was removed in another browser session no longer stops the running model. The dashboard says that the model was removed, and takes it off the list.
+- When Docker creates a model's container but cannot start it, the app remembers the container. Start tries the same one again, and Remove deletes it. Before, the model's name stayed blocked in Docker. If something else is missing, such as Docker's network, the page shows that error.
+- An open dashboard lists the models that another tab deploys or removes, and shows the log of a model's new container. Before, it did so only after a reload.
+- Dismissing a speech job that is already gone, for example because another tab dismissed it, no longer breaks the TTS page. Retry takes such a job off the list.
+- When a download fails, its last lines are always shown. The reason could be missing from them.
 
 ## [0.7.0] - 2026-12-27
 
