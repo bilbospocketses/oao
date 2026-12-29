@@ -8,6 +8,8 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
 ### Added
 - A model can run without a graphics card: its container then asks for no GPU and gets no GPU settings. Existing models stay on the GPU.
 - "Run on CPU (no graphics card)" on the Deploy page and in setup step 3, off by default. It switches to the CPU image, unless you typed a tag of your own, and hides the FP16 and VRAM settings. The dashboard shows `CPU` for such a model.
