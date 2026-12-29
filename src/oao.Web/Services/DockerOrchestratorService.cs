@@ -46,7 +46,8 @@ public class DockerOrchestratorService : IDockerOrchestratorService
 
     private async Task PushStatusUpdateAsync()
     {
-        var allModels = await _context.ModelProfiles.ToListAsync();
+        // This session may hold older values of models that another session changed.
+        var allModels = await _context.ModelProfiles.AsNoTracking().ToListAsync();
         var statusEvents = allModels.Select(m => new ContainerStatusEvent(
             m.Id, m.Name, m.Status.ToString(), m.HostPort, m.LastStartedAt)).ToList();
         await _hub.Clients.All.SendAsync("ReceiveContainerStatus", statusEvents);
@@ -86,10 +87,21 @@ public class DockerOrchestratorService : IDockerOrchestratorService
                 return;
             }
 
+            ContainerInspectResponse? inspect = null;
             try
             {
-                var inspect = await _docker.Containers.InspectContainerAsync(tracked.ContainerId);
-                // Container exists — start it if not already running
+                inspect = await _docker.Containers.InspectContainerAsync(tracked.ContainerId);
+            }
+            catch (DockerContainerNotFoundException)
+            {
+                // Container was removed externally — fall through to create a new one
+                tracked.ContainerId = null;
+            }
+
+            if (inspect is not null)
+            {
+                // Container exists — start it if not already running. A "not found" from the start means
+                // something else is missing, such as the network, so it goes to the caller.
                 if (inspect.State.Status != "running")
                 {
                     await _docker.Containers.StartContainerAsync(
@@ -102,11 +114,6 @@ public class DockerOrchestratorService : IDockerOrchestratorService
                 await UpdateProxyAsync(tracked);
                 await PushStatusUpdateAsync();
                 return;
-            }
-            catch (DockerContainerNotFoundException)
-            {
-                // Container was removed externally — fall through to create a new one
-                tracked.ContainerId = null;
             }
         }
 
@@ -232,6 +239,10 @@ public class DockerOrchestratorService : IDockerOrchestratorService
         await ThrowIfNotAdminAsync();
 
         await ThrowIfJobProcessingAsync();
+
+        // Checked before anything is stopped
+        if (await FindSavedAsync(newModel.Id) is null)
+            throw new InvalidOperationException($"The model '{newModel.Name}' was removed.");
 
         // The container of a model in Error may still be running and hold the graphics card's memory.
         // Those come first: if one cannot be stopped, the running model goes on.

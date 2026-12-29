@@ -338,8 +338,12 @@ else
     private async Task DismissJob(TtsJob job)
     {
         await using var db = await DbFactory.CreateDbContextAsync();
-        db.TtsJobs.Remove(job);
-        await db.SaveChangesAsync();
+        var fresh = await db.TtsJobs.FindAsync(job.Id);
+        if (fresh is not null)
+        {
+            db.TtsJobs.Remove(fresh);
+            await db.SaveChangesAsync();
+        }
         _jobs.Remove(job);
     }
 

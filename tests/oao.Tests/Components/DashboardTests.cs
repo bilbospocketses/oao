@@ -7,6 +7,7 @@ using oao.Web.Components.Layout;
 using oao.Web.Components.Pages;
 using oao.Web.Data;
 using oao.Web.Data.Entities;
+using oao.Web.Hubs;
 using oao.Web.Services;
 
 namespace oao.Tests.Components;
@@ -99,6 +100,35 @@ public class DashboardTests
         menu.WaitForAssertion(
             () => Assert.Equal("GPU: none found", menu.Find("#gpu-indicator").TextContent),
             timeout: TimeSpan.FromMinutes(2));
+    }
+
+    [Fact]
+    public async Task StartingAModelThatAnotherSessionRemoved_SaysSoAndTakesItOffTheList()
+    {
+        await using var context = await CreateContextAsync("Admin", withModels: true);
+        context.JSInterop.Mode = JSRuntimeMode.Loose;
+        Mock.Get(context.Services.GetRequiredService<IDockerOrchestratorService>())
+            .Setup(o => o.SwapModelAsync(It.Is<ModelProfile>(m => m.Name == "idle")))
+            .ThrowsAsync(new InvalidOperationException("The model 'idle' was removed."));
+        var logs = Mock.Get(context.Services.GetRequiredService<IContainerLogService>());
+        var page = context.Render<Dashboard>();
+        await using (var db = await context.Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+        {
+            db.ModelProfiles.Remove(await db.ModelProfiles.SingleAsync(m => m.Name == "idle"));
+            await db.SaveChangesAsync();
+        }
+
+        page.FindAll("table button").Single(b => b.TextContent == "Start").Click();
+        page.FindAll("[role=dialog] button").Single(b => b.TextContent == "Start").Click();
+
+        page.WaitForAssertion(() => Assert.Equal(
+            "Failed to start model: The model 'idle' was removed.",
+            page.Find(".alert-danger").TextContent), timeout: TimeSpan.FromMinutes(2));
+        Assert.Contains("active", Assert.Single(page.FindAll("tbody tr")).TextContent);
+        // The model that goes on running keeps its log on the page.
+        logs.Verify(l => l.SubscribeCallback("abc123def456", It.IsAny<string>(), It.IsAny<Action<LogLineEvent>>()), Times.Once);
+        logs.VerifyNoOtherCalls();
+        Assert.Contains("Latest TTS Model Output", page.Markup);
     }
 
     private static string[] Texts(IRenderedComponent<Dashboard> page, string selector) =>

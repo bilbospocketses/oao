@@ -278,7 +278,12 @@ else
         _isOperating = true;
         _error = null;
         try { await Orchestrator.SwapModelAsync(model); }
-        catch (Exception ex) { _error = $"Failed to start model: {ex.Message}"; }
+        catch (Exception ex)
+        {
+            _error = $"Failed to start model: {ex.Message}";
+            // Another session may have removed the model
+            await LoadModels();
+        }
         finally { _isOperating = false; }
     }
 

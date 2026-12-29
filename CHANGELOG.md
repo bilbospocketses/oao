@@ -31,7 +31,9 @@ Design specs and implementation plans in `docs/superpowers/specs/` and `docs/sup
 - A speech job can be canceled while it runs; the TTS page offered Cancel only for jobs that were still waiting. The job then stays listed as `Canceled by user`, also when it was about to end, and a job that finished first keeps its audio and its history entry.
 - A double click on Deploy no longer deploys the model twice. When a model in `Error` cannot be stopped, starting another one no longer stops the running model first.
 - Start, Stop and Remove use the model's current state, also when another browser session or a health check changed it. Before, a model could be shown as `Error` while it loaded again, or as `Running` after it was stopped.
-- When Docker creates a model's container but cannot start it, the app remembers the container. Start tries the same one again, and Remove deletes it. Before, the model's name stayed blocked in Docker.
+- Starting a model that was removed in another browser session no longer stops the running model. The dashboard says that the model was removed, and takes it off the list.
+- When Docker creates a model's container but cannot start it, the app remembers the container. Start tries the same one again, and Remove deletes it. Before, the model's name stayed blocked in Docker. If something else is missing, such as Docker's network, the page shows that error.
+- Dismissing a speech job that is already gone, for example because another tab dismissed it, no longer breaks the TTS page.
 - When a download fails, its last lines are always shown. The reason could be missing from them.
 
 ## [0.7.0] - 2026-12-27

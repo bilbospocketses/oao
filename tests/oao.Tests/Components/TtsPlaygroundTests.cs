@@ -1,6 +1,7 @@
 using Bunit;
 using Docker.DotNet;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -94,6 +95,37 @@ public sealed class TtsPlaygroundTests
         Assert.Contains("Canceled by user", page.Markup);
     }
 
+    [Fact]
+    public async Task DismissingAJobThatAnotherTabDismissed_TakesItOffTheList()
+    {
+        await using var context = await CreateContextAsync(TtsJobStatus.Failed);
+        var first = context.Render<TtsPlayground>();
+        var second = context.Render<TtsPlayground>();
+        Button(first, "Dismiss").Click();
+        Assert.Empty(first.FindAll("tbody tr"));
+        Assert.Empty(Jobs(context));
+
+        Button(second, "Dismiss").Click();
+
+        second.WaitForAssertion(() => Assert.Empty(second.FindAll("tbody tr")), timeout: HangTimeout);
+    }
+
+    [Fact]
+    public async Task DismissingAJobWhoseModelWasRemoved_TakesItOffTheList()
+    {
+        // SQLite, because the database itself deletes the jobs of a removed model.
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        await using var context = await CreateContextAsync(TtsJobStatus.Failed, database: o => o.UseSqlite(connection));
+        var page = context.Render<TtsPlayground>();
+        ChangeJobs(context, db => db.ModelProfiles.Remove(db.ModelProfiles.Single()));
+        Assert.Empty(Jobs(context));
+
+        Button(page, "Dismiss").Click();
+
+        page.WaitForAssertion(() => Assert.Empty(page.FindAll("tbody tr")), timeout: HangTimeout);
+    }
+
     private static AngleSharp.Dom.IElement Button(IRenderedComponent<TtsPlayground> page, string text) =>
         Assert.Single(page.FindAll("tbody button"), b => b.TextContent.Trim() == text);
 
@@ -111,14 +143,16 @@ public sealed class TtsPlaygroundTests
     }
 
     /// <summary>One job on the page, and a processor that can cancel it.</summary>
-    private static async Task<BunitContext> CreateContextAsync(TtsJobStatus status, bool pageHearsOfIt = true)
+    private static async Task<BunitContext> CreateContextAsync(
+        TtsJobStatus status, bool pageHearsOfIt = true, Action<DbContextOptionsBuilder>? database = null)
     {
         var context = new BunitContext();
         context.AddAuthorization().SetAuthorized("visitor");
         var services = context.Services;
-        var database = Guid.NewGuid().ToString();
-        services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(database));
-        services.AddDbContextFactory<AppDbContext>(o => o.UseInMemoryDatabase(database), ServiceLifetime.Scoped);
+        var name = Guid.NewGuid().ToString();
+        database ??= o => o.UseInMemoryDatabase(name);
+        services.AddDbContext<AppDbContext>(database);
+        services.AddDbContextFactory<AppDbContext>(database, ServiceLifetime.Scoped);
         services.AddIdentityCore<AppUser>().AddRoles<IdentityRole>().AddEntityFrameworkStores<AppDbContext>();
         var voices = new Mock<IVoiceLibraryService>();
         voices.Setup(v => v.ListVoicesAsync()).ReturnsAsync([]);
@@ -137,6 +171,7 @@ public sealed class TtsPlaygroundTests
 
         var factory = services.GetRequiredService<IDbContextFactory<AppDbContext>>();
         await using var db = await factory.CreateDbContextAsync();
+        await db.Database.EnsureCreatedAsync();
         db.TtsJobs.Add(new TtsJob
         {
             ModelProfile = new ModelProfile
